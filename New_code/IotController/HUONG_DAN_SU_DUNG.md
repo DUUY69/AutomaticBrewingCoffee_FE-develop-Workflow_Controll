@@ -1,32 +1,51 @@
 # Hướng dẫn sử dụng IoT Controller (NEW)
 
-Tối giản, chạy bằng file lệnh JSON. Dùng env riêng `.env_iot_config` để cấu hình COM/baud và thư mục I/O.
+Tối giản, chạy bằng file lệnh JSON. Hỗ trợ lưu thiết bị vào **JSON** (ưu tiên) hoặc `.env_iot_config` (fallback).
 
 ## 1) Cấu trúc thư mục
 - New_code/IotController/iot_service.py: Service chính (file-based)
-- New_code/IotController/.env_iot_config: File cấu hình env cho IoT
+- New_code/IotController/devices.json: **File JSON lưu thiết bị (ưu tiên)**
+- New_code/IotController/.env_iot_config: File cấu hình env cho IoT (fallback)
 - New_code/IotController/inbox/: Nơi đặt lệnh JSON
 - New_code/IotController/outbox/: Nơi nhận phản hồi JSON
 
-## 2) Cấu hình `.env_iot_config`
-Ví dụ:
-```
-# Thiết bị: NAME=COM,BAUD
-Pump=COM7,115200
-Scale=COM5,9600
-IceMake=COM19,125200
+## 2) Cấu hình thiết bị
 
-# Danh sách (tuỳ chọn)
-DEVICES=Pump:COM7;Scale:COM5;IceMake:COM19
+### Option 1: File JSON (Khuyến nghị - hỗ trợ DeviceId)
+File `devices.json`:
+```json
+{
+  "Pump": {
+    "com": "COM7",
+    "baud": "115200",
+    "device_id": "DEVICE_ID_001"
+  },
+  "Scale": {
+    "com": "COM5",
+    "baud": "9600",
+    "device_id": "DEVICE_ID_002"
+  }
+}
+```
+
+### Option 2: File .env (Fallback)
+File `.env_iot_config`:
+```
+# Thiết bị: NAME=COM,BAUD,DEVICE_ID (DeviceId là optional)
+Pump=COM7,115200,DEVICE_ID_001
+Scale=COM5,9600,DEVICE_ID_002
+IceMake=COM19,115200,DEVICE_ID_003
 
 # Mặc định
 DEFAULT_BAUDRATE=115200
 DEFAULT_TIMEOUT=1.0
 
-# Thư mục I/O (tương đối so với thư mục này)
+# Thư mục I/O
 INPUT_DIR=./inbox
 OUTPUT_DIR=./outbox
 ```
+
+**Lưu ý**: Nếu có `devices.json`, service sẽ ưu tiên đọc từ file này, bỏ qua `.env_iot_config`.
 
 ## 3) Chạy service
 - Mở PowerShell ở thư mục gốc dự án: `D:\2025\Arm-29-10`
@@ -71,7 +90,14 @@ OUTPUT_DIR=./outbox
 - Không có `received`: thiết bị không trả, hoặc cần tăng `read_len`/đổi `read_until`.
 - Không thấy phản hồi file: đảm bảo service đang chạy và đường dẫn `INPUT_DIR`/`OUTPUT_DIR` đúng trong `.env_iot_config`.
 
-## 7) Gợi ý quay video demo
-1. Chạy service (`iot_ready`).
+## 7) API quản lý thiết bị (mới)
+- `GET /devices`: Lấy danh sách thiết bị
+- `POST /devices/sync`: Đồng bộ nhiều thiết bị từ Backend
+- `POST /devices/add`: Thêm/cập nhật một thiết bị
+
+Xem chi tiết trong file `HUONG_DAN_DONG_BO_THIET_BI.md`
+
+## 8) Gợi ý quay video demo
+1. Chạy service (`iot_ready_combine`).
 2. Đặt lệnh connect IceMake.
 3. Đặt lệnh gửi HEX + `read_len` để thấy phản hồi trong outbox.

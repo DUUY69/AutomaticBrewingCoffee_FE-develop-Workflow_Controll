@@ -1,0 +1,1 @@
+{"name": "yesssss", "id": "fa93f043-02fe-4111-85ab-9c2c6520936f", "steps": [{"id": "5gxu8uw2yfl", "system": "arm", "timeout": 20, "request": {"type": "run_lua", "file": "MoveToMotor.lua"}}, {"id": "pf7g20sn4jf", "system": "iot", "timeout": 20, "request": {"command": "send_hex", "device": "máy cafe", "hex": "04 07 AA 02 05 BC FF", "flush": true, "read_len": 16.0}}]}

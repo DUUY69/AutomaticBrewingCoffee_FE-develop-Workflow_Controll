@@ -241,6 +241,17 @@ def _worker_loop():
                 resp = { 'ok': False, 'message': 'invalid_json' }
             else:
                 resp = run_workflow(_WF_ENV, wf)
+                # Nếu workflow có callback URL, gửi callback
+                callback_url = wf.get('_callback_url')
+                order_id = wf.get('_order_id')
+                kiosk_id = wf.get('_kiosk_id', '')  # Lấy KioskId từ workflow metadata
+                workflow_name = wf.get('name', 'unknown')
+                run_id = wf.get('id', os.path.splitext(name)[0])
+                if callback_url:
+                    try:
+                        _send_callback(callback_url, run_id, order_id or '', workflow_name, resp, kiosk_id)
+                    except Exception as e:
+                        print(f"[WF] Failed to send callback from worker loop: {e}")
             out_name = os.path.splitext(name)[0] + '.response.json'
             write_json(os.path.join(_WF_OUT_DIR, out_name), resp)
         time.sleep(0.2)
@@ -356,11 +367,192 @@ def api_delete_workflow(name: str):
 async def api_run_workflow(req: Request):
     assert _WF_ENV is not None and _WF_IN_DIR is not None
     wf = await req.json()
+    # Chế độ đồng bộ: nếu body.wait == true thì chạy và trả kết quả cuối cùng
+    wait = bool(wf.get('wait', False))
+    if wait:
+        # Hỗ trợ callback nếu có
+        callback_url = wf.get('_callback_url') or wf.get('callback_url')
+        try:
+            result = run_workflow(_WF_ENV, wf)
+            run_id = str(wf.get('id') or str(uuid.uuid4()))
+            if callback_url:
+                try:
+                    _send_callback(callback_url, run_id, str(wf.get('_order_id') or ''), str(wf.get('name') or ''), result, str(wf.get('_kiosk_id') or ''))
+                except Exception:
+                    pass
+            return {
+                'ok': bool(result.get('ok')),
+                'run_id': run_id,
+                'status': 'completed' if result.get('ok') else 'failed',
+                'results': result.get('results', [])
+            }
+        except Exception as e:
+            return { 'ok': False, 'message': str(e) }
+
+    # Mặc định: xếp hàng để worker xử lý
     wf_id = str(wf.get('id') or str(uuid.uuid4()))
     base_name = f"wf_req_{wf_id}"
     in_path = os.path.join(_WF_IN_DIR, base_name + '.json')
     write_json(in_path, wf)
     return { 'ok': True, 'queued': base_name }
+
+@app.post('/api/run-by-name')
+async def api_run_workflow_by_name(req: Request):
+    """Chạy workflow theo tên, tự động load từ workflows/ directory."""
+    assert _WF_ENV is not None and _WF_IN_DIR is not None and _WF_TEMPLATES_DIR is not None
+    
+    try:
+        body = await req.json()
+        workflow_name = str(body.get('workflow_name', '')).strip()
+        order_id = str(body.get('order_id', ''))
+        kiosk_id = str(body.get('kiosk_id', '')) or str(body.get('kioskId', ''))  # Support both snake_case and camelCase
+        callback_url = body.get('callback_url')
+        params = body.get('params') or {}
+        wait = bool(body.get('wait', False))  # Nếu true, chạy đồng bộ và trả kết quả cuối cùng
+        
+        if not workflow_name:
+            return JSONResponse(
+                { 'ok': False, 'message': 'Missing workflow_name' },
+                status_code=400
+            )
+        
+        # Đảm bảo có extension .json
+        if not workflow_name.lower().endswith('.json'):
+            workflow_name = workflow_name + '.json'
+        
+        # Load workflow từ templates directory
+        wf_path = os.path.join(_WF_TEMPLATES_DIR, workflow_name)
+        if not os.path.exists(wf_path):
+            return JSONResponse(
+                { 'ok': False, 'message': f'Workflow not found: {workflow_name}' },
+                status_code=404
+            )
+        
+        # Đọc workflow template
+        wf = read_json(wf_path)
+        
+        # Tạo workflow ID duy nhất
+        run_id = f"wf_{order_id}_{int(time.time())}" if order_id else str(uuid.uuid4())
+        wf['id'] = run_id
+        
+        # Áp dụng parameters nếu có
+        if params:
+            # Có thể thay thế các biến trong workflow steps
+            # Ví dụ: thay device name, timeout, etc.
+            steps = wf.get('steps', [])
+            for step in steps:
+                request = step.get('request', {})
+                # Thay thế device nếu có trong params
+                if 'device' in params and 'device' in request:
+                    request['device'] = params.get('device')
+        
+        # Tính estimated time (tổng timeout của tất cả steps)
+        estimated_time = sum(float(s.get('timeout', 20)) for s in wf.get('steps', []))
+        
+        # Lưu thông tin callback vào workflow metadata để worker có thể gửi callback
+        if callback_url:
+            wf['_callback_url'] = callback_url
+            wf['_order_id'] = order_id
+            if kiosk_id:
+                wf['_kiosk_id'] = kiosk_id  # Lưu KioskId để phân biệt kiosk
+        
+        # Nếu yêu cầu đồng bộ: chạy trực tiếp và trả kết quả cuối cùng
+        if wait:
+            result = run_workflow(_WF_ENV, wf)
+            if callback_url:
+                try:
+                    _send_callback(callback_url, run_id, order_id, workflow_name, result, kiosk_id)
+                except Exception:
+                    pass
+            return {
+                'ok': bool(result.get('ok')),
+                'run_id': run_id,
+                'workflow_name': workflow_name,
+                'status': 'completed' if result.get('ok') else 'failed',
+                'results': result.get('results', [])
+            }
+
+        # Ngược lại: Queue workflow để chạy (worker loop sẽ xử lý và gửi callback nếu có callback_url)
+        base_name = f"wf_{run_id}"
+        in_path = os.path.join(_WF_IN_DIR, base_name + '.json')
+        write_json(in_path, wf)
+        
+        return {
+            'ok': True,
+            'run_id': run_id,
+            'workflow_name': workflow_name,
+            'status': 'queued',
+            'estimated_time': int(estimated_time)
+        }
+    
+    except json.JSONDecodeError:
+        return JSONResponse(
+            { 'ok': False, 'message': 'Invalid JSON' },
+            status_code=400
+        )
+    except Exception as e:
+        print(f"[WF] Error in api_run_workflow_by_name: {e}")
+        return JSONResponse(
+            { 'ok': False, 'message': str(e) },
+            status_code=500
+        )
+
+def _send_callback(callback_url: str, run_id: str, order_id: str, workflow_name: str, result: Dict[str, Any], kiosk_id: str = '') -> None:
+    """Gửi callback đến BE khi workflow hoàn thành."""
+    try:
+        payload = {
+            'run_id': run_id,
+            'order_id': order_id,
+            'workflow_name': workflow_name,
+            'status': 'completed' if result.get('ok') else 'failed',
+            'completed_at': None,
+            'failed_at': None,
+            'error': None,
+            'results': result.get('results', [])
+        }
+        
+        # Thêm kiosk_id vào callback nếu có (optional, BE đã có trong WorkflowExecution)
+        if kiosk_id:
+            payload['kiosk_id'] = kiosk_id
+        
+        if result.get('ok'):
+            payload['completed_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        else:
+            payload['failed_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            payload['error'] = result.get('message', 'Unknown error')
+        
+        _http_post_json(callback_url, payload, timeout=10.0)
+        print(f"[WF] Callback sent to {callback_url} for run_id={run_id}")
+    except Exception as e:
+        print(f"[WF] Failed to send callback to {callback_url}: {e}")
+
+@app.get('/api/run-status/{run_id}')
+def api_get_run_status(run_id: str):
+    """Lấy trạng thái workflow đang chạy (từ outbox nếu có)."""
+    assert _WF_OUT_DIR is not None
+    
+    # Tìm file response trong outbox
+    pattern = f"wf_{run_id}"
+    try:
+        for name in os.listdir(_WF_OUT_DIR):
+            if name.startswith(pattern) and name.endswith('.response.json'):
+                result = read_json(os.path.join(_WF_OUT_DIR, name))
+                return {
+                    'ok': True,
+                    'run_id': run_id,
+                    'status': 'completed' if result.get('ok') else 'failed',
+                    'results': result.get('results', [])
+                }
+    except Exception:
+        pass
+    
+    # Nếu chưa có kết quả, workflow có thể đang chạy
+    return {
+        'ok': True,
+        'run_id': run_id,
+        'status': 'running',
+        'message': 'Workflow is still running or not found'
+    }
 
 @app.get('/api/outbox')
 def api_list_outbox():

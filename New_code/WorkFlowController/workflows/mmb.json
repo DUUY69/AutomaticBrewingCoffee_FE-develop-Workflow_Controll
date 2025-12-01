@@ -1,0 +1,1 @@
+{"name": "mmb", "id": "aeb7f177-8b27-4b74-b71a-0704780086a3", "steps": [{"id": "ognto7nkua", "system": "arm", "timeout": 20, "request": {"type": "run_lua", "file": ""}}, {"id": "wjuwht8dslb", "system": "iot", "timeout": 20, "request": {"command": "send_hex", "device": "", "hex": "", "flush": true, "read_len": 16.0}}]}

@@ -20,16 +20,45 @@ _SHARED_DEVICES = None
 
 app = FastAPI(title="IoTController Combo")
 
+def load_devices_from_json(json_path: str) -> Dict[str, Dict[str, str]]:
+    """Load devices from JSON file. Format: { "device_name": { "com": "COM7", "baud": "115200", "device_id": "DEVICE_ID_001" } }"""
+    devices: Dict[str, Dict[str, str]] = {}
+    if os.path.exists(json_path):
+        try:
+            with open(json_path, 'r', encoding='utf-8') as f:
+                devices = json.load(f)
+        except Exception as e:
+            print(f"[WARNING] Failed to load devices.json: {e}")
+    return devices
+
+def save_devices_to_json(json_path: str, devices: Dict[str, Dict[str, str]]) -> bool:
+    """Save devices to JSON file."""
+    try:
+        with open(json_path, 'w', encoding='utf-8') as f:
+            json.dump(devices, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as e:
+        print(f"[ERROR] Failed to save devices.json: {e}")
+        return False
+
 def on_startup_sync():
     global _SHARED_SERIAL_POOL, _SHARED_ENV, _SHARED_DEVICES, _inbox_path, _outbox_path
     base = os.path.dirname(__file__)
     env_path = os.path.join(base, '.env_iot_config')
+    devices_json_path = os.path.join(base, 'devices.json')
+    
     _SHARED_ENV = load_env_file(env_path)
     _SHARED_ENV.setdefault('INPUT_DIR', './inbox')
     _SHARED_ENV.setdefault('OUTPUT_DIR', './outbox')
     _SHARED_ENV.setdefault('DEFAULT_BAUDRATE', '115200')
     _SHARED_ENV.setdefault('DEFAULT_TIMEOUT', '1.0')
-    _SHARED_DEVICES = parse_devices_from_config_env(env_path)
+    
+    # Ưu tiên đọc từ JSON, fallback về .env
+    _SHARED_DEVICES = load_devices_from_json(devices_json_path)
+    if not _SHARED_DEVICES:
+        print("[INFO] devices.json not found, loading from .env_iot_config")
+        _SHARED_DEVICES = parse_devices_from_config_env(env_path)
+    
     _SHARED_SERIAL_POOL = {}
     _inbox_path = os.path.abspath(os.path.join(base, _SHARED_ENV.get('INPUT_DIR', './inbox')))
     _outbox_path = os.path.abspath(os.path.join(base, _SHARED_ENV.get('OUTPUT_DIR', './outbox')))
@@ -57,6 +86,78 @@ async def command_json(req: Request):
 @app.get("/health")
 async def health():
     return {"status":"ok"}
+
+@app.get("/devices")
+async def get_devices():
+    """Get all configured devices"""
+    global _SHARED_DEVICES
+    if not _SHARED_DEVICES:
+        return JSONResponse({"ok": False, "message": "service_NOT_ready"})
+    return JSONResponse({"ok": True, "devices": _SHARED_DEVICES})
+
+@app.post("/devices/sync")
+async def sync_devices(req: Request):
+    """Sync devices from backend. Accepts: { "devices": { "device_name": { "com": "COM7", "baud": "115200", "device_id": "DEVICE_ID_001" } } }"""
+    global _SHARED_DEVICES
+    try:
+        payload = await req.json()
+        devices = payload.get('devices', {})
+        if not devices:
+            return JSONResponse({"ok": False, "message": "Missing devices in payload"})
+        
+        base = os.path.dirname(__file__)
+        devices_json_path = os.path.join(base, 'devices.json')
+        
+        # Validate devices format
+        for name, info in devices.items():
+            if not isinstance(info, dict) or 'com' not in info or 'baud' not in info:
+                return JSONResponse({"ok": False, "message": f"Invalid device format for {name}"})
+        
+        # Save to JSON
+        if save_devices_to_json(devices_json_path, devices):
+            _SHARED_DEVICES = devices
+            return JSONResponse({"ok": True, "message": "Devices synced successfully", "count": len(devices)})
+        else:
+            return JSONResponse({"ok": False, "message": "Failed to save devices"})
+    except Exception as e:
+        return JSONResponse({"ok": False, "message": f"Error: {str(e)}"})
+
+@app.post("/devices/add")
+async def add_device(req: Request):
+    """Add or update a single device. Accepts: { "name": "Pump", "com": "COM7", "baud": "115200", "device_id": "DEVICE_ID_001" }"""
+    global _SHARED_DEVICES
+    try:
+        payload = await req.json()
+        name = payload.get('name')
+        if not name:
+            return JSONResponse({"ok": False, "message": "Missing device name"})
+        
+        device_info = {
+            'com': payload.get('com'),
+            'baud': payload.get('baud', '115200'),
+        }
+        
+        if not device_info['com']:
+            return JSONResponse({"ok": False, "message": "Missing COM port"})
+        
+        # Optional device_id
+        if payload.get('device_id'):
+            device_info['device_id'] = payload.get('device_id')
+        
+        # Update in-memory
+        if not _SHARED_DEVICES:
+            _SHARED_DEVICES = {}
+        _SHARED_DEVICES[name] = device_info
+        
+        # Save to JSON
+        base = os.path.dirname(__file__)
+        devices_json_path = os.path.join(base, 'devices.json')
+        if save_devices_to_json(devices_json_path, _SHARED_DEVICES):
+            return JSONResponse({"ok": True, "message": f"Device {name} added/updated", "device": device_info})
+        else:
+            return JSONResponse({"ok": False, "message": "Failed to save device"})
+    except Exception as e:
+        return JSONResponse({"ok": False, "message": f"Error: {str(e)}"})
 
 
 def load_env_file(path: str) -> Dict[str, str]:
@@ -148,6 +249,7 @@ class IoTSerial:
 
 
 def parse_devices_from_config_env(config_path: str) -> Dict[str, Dict[str, str]]:
+    """Parse devices from .env file format: NAME=COM,BAUD,DEVICE_ID"""
     devices: Dict[str, Dict[str, str]] = {}
     if os.path.exists(config_path):
         with open(config_path, 'r', encoding='utf-8') as f:
@@ -157,8 +259,12 @@ def parse_devices_from_config_env(config_path: str) -> Dict[str, Dict[str, str]]
                     continue
                 key, value = line.split('=', 1)
                 if ',' in value:
-                    com, baud = value.split(',', 1)
-                    devices[key.strip()] = { 'com': com.strip(), 'baud': baud.strip() }
+                    parts = [p.strip() for p in value.split(',')]
+                    device_info = { 'com': parts[0], 'baud': parts[1] }
+                    # Optional DeviceId (field thứ 3)
+                    if len(parts) >= 3 and parts[2]:
+                        device_info['device_id'] = parts[2]
+                    devices[key.strip()] = device_info
     return devices
 
 

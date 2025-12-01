@@ -1,0 +1,18 @@
+{
+  "Pump": {
+    "com": "COM7",
+    "baud": "115200",
+    "device_id": "DEVICE_ID_001"
+  },
+  "Scale": {
+    "com": "COM5",
+    "baud": "9600",
+    "device_id": "DEVICE_ID_002"
+  },
+  "IceMake": {
+    "com": "COM19",
+    "baud": "115200",
+    "device_id": "DEVICE_ID_003"
+  }
+}
+

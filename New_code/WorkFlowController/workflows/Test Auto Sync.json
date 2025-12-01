@@ -1,0 +1,1 @@
+{"id": "test_auto_sync", "name": "Test Auto Sync", "steps": [{"id": "arm_step", "system": "arm", "timeout": 20, "request": {"type": "run_lua", "file": "MoveToMotor.lua"}}, {"id": "iot_step", "system": "iot", "timeout": 10, "request": {"command": "send_hex", "device": "Pump", "hex": "04 00 AA", "flush": true, "read_len": 8}}]}
