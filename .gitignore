@@ -1,17 +1,45 @@
 # Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
 .venv/
 venv/
+ENV/
+env/
+.env
+.env.local
+.env.development
+.env.production
+.env.*.local
+# Note: .env_*_config files are kept as templates
 
-# Env files
-
-
-# VSCode/IDE
+# IDE
 .vscode/
 .idea/
+*.swp
+*.swo
+*~
+.DS_Store
 
 # IoTController runtime I/O
 New_code/IotController/inbox/
@@ -24,4 +52,29 @@ New_code/WorkFlowController/inbox/
 New_code/WorkFlowController/outbox/
 WorkFlowController/inbox/
 WorkFlowController/outbox/
+
+# ArmController runtime I/O
+New_code/ArmController/inbox/
+New_code/ArmController/outbox/
+ArmController/inbox/
+ArmController/outbox/
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs
+*.log
+logs/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.backup
 
