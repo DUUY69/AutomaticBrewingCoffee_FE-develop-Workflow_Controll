@@ -10,7 +10,6 @@ using AutomaticBrewingCoffee.Repository.Pagination;
 using System.Linq.Expressions;
 using AutomaticBrewingCoffee.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
-using Services.AzureIotHub;
 using Services.Dtos.DeviceIngredientState;
 using Services.Utils;
 
@@ -18,14 +17,11 @@ namespace Services.Implements
 {
     public class DeviceService : BaseService<DeviceService>, IDeviceService
     {
-        private DeviceManager _deviceManager;
-
         public DeviceService(
             IUnitOfWork unitOfWork,
             IMapper mapper,
             ILoggerFactory loggerFactory,
-            IHttpContextAccessor httpContextAccessor,
-            DeviceManager deviceManager
+            IHttpContextAccessor httpContextAccessor
         ) : base(
             unitOfWork,
             mapper,
@@ -33,7 +29,6 @@ namespace Services.Implements
             httpContextAccessor
         )
         {
-            _deviceManager = deviceManager;
         }
 
         /// <summary>
@@ -353,9 +348,11 @@ namespace Services.Implements
             }
 
             device.Delete();
-            device.DownHub();
+            // device.DownHub(); // Comment out - no Azure IoT Hub
 
-            await _deviceManager.RemoveHubDevice(device.DeviceId);
+            // TODO: Remove device from Azure IoT Hub if needed
+            // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+            // await _deviceManager.RemoveHubDevice(device.DeviceId);
 
             _unitOfWork.GetRepository<Device>().Update(device);
             await _unitOfWork.CommitAsync();
@@ -534,6 +531,42 @@ namespace Services.Implements
                 Request = updateDeviceIngredientStateDto,
                 StatusCode = StatusCodes.Status202Accepted,
                 Response = deviceIngredientStateDto
+            };
+        }
+
+        /// <summary>
+        /// Get devices mapping for IoT Controller sync
+        /// </summary>
+        /// <returns></returns>
+        public async Task<BaseResult<object, object>> GetDevicesIotMapping()
+        {
+            LogMessage(LogLevel.Information, "In GetDevicesIotMapping", null);
+
+            var devices = await _unitOfWork.GetRepository<Device>()
+                .GetListAsync(
+                    predicate: x => !x.IsDeleted,
+                    include: x => x.Include(x => x.DeviceModel)
+                );
+
+            var mapping = devices.Select(d => new
+            {
+                device_name = d.Name, // Tên thiết bị để dùng làm key trong IotController
+                device_id = d.DeviceId,
+                serial_number = d.SerialNumber,
+                com_port = d.ComPort ?? "", // Có thể null, cần cấu hình thủ công
+                baudrate = "115200", // Default, có thể lấy từ DeviceModel nếu cần
+                status = d.Status
+            }).ToList();
+
+            LogMessage(LogLevel.Information, "Out GetDevicesIotMapping", mapping.Count);
+
+            return new BaseResult<object, object>()
+            {
+                IsSuccess = true,
+                Message = "Devices mapping retrieved successfully",
+                Request = null,
+                Response = new { devices = mapping },
+                StatusCode = StatusCodes.Status200OK
             };
         }
     }

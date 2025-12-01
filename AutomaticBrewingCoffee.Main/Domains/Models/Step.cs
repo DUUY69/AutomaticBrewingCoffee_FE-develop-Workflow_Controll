@@ -13,6 +13,12 @@ public class Step : BaseModel
 
     [Required] [StringLength(250)] public string Type { get; set; } = null!;
 
+    [Required] [StringLength(10)] public string System { get; set; } = "arm";
+
+    public int Timeout { get; set; } = 20;
+
+    [Column(TypeName = "NVARCHAR(MAX)")] public string? RequestJson { get; set; }
+
     [StringLength(50)] [Required] public string DeviceModelId { get; set; } = null!;
 
     [StringLength(450)] public string? Conditions { get; set; }

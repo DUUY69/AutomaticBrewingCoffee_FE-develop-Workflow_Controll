@@ -17,6 +17,16 @@ public class Workflow : BaseModel
 
     [Required] [StringLength(50)] public string Type { get; set; } = null!;
 
+    [StringLength(50)] public string? WorkflowName { get; set; }
+
+    [Column(TypeName = "NVARCHAR(MAX)")] public string? WorkflowJson { get; set; }
+
+    [StringLength(450)] public string? WorkflowTemplatePath { get; set; }
+
+    public bool IsActive { get; set; } = true;
+
+    [StringLength(20)] public string? Version { get; set; }
+
     [ForeignKey(nameof(ProductId))] public virtual Product? Product { get; set; }
 
     public virtual ICollection<Step>? Steps { get; set; } = new List<Step>();

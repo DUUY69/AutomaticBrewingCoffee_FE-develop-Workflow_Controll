@@ -20,5 +20,7 @@ namespace Services.Interfaces
             string deviceIngredientStateId,
             UpdateDeviceIngredientStateDto updateDeviceIngredientStateDto
         );
+
+        Task<BaseResult<object, object>> GetDevicesIotMapping();
     }
 }

@@ -125,5 +125,17 @@ namespace AutomaticBrewingCoffee.API.Controllers
                 await _deviceService.UpdateDeviceIngredientState(ingredientStateId, updateDeviceIngredientStateDto);
             return StatusCode(response.StatusCode, response);
         }
+
+        [HttpGet("iot-mapping")]
+        [Authorizes(nameof(ERoleName.Admin))]
+        [SwaggerOperation(
+            Summary = "Get devices mapping for IoT Controller",
+            Description = "Returns device mapping with COM port and DeviceId for syncing with IoT Controller"
+        )]
+        public async Task<ActionResult> GetDevicesIotMapping()
+        {
+            var response = await _deviceService.GetDevicesIotMapping();
+            return StatusCode(response.StatusCode, response);
+        }
     }
 }

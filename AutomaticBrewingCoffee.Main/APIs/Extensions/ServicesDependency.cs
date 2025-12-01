@@ -11,25 +11,22 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
-using Services.AzureIotHub;
 using Services.BackgroundJobs;
-using Services.CapRabbitMQ.Subscribers;
 using Services.Cludflare;
 using Services.Cludflare.OptionConfig;
 using Services.Email;
 using Services.Email.Base;
 using Services.Firebase;
+using Services.HttpClients;
 using Services.Implements;
 using Services.Interceptors;
 using Services.Interfaces;
 using Services.MPOS;
-using Services.Redis;
 using Services.SignalR;
 using Services.SignalR.Services;
 using Services.Supabase;
 using Services.Supabase.Base;
 using Services.VNPay;
-using StackExchange.Redis;
 using Supabase;
 using Supabase.Gotrue;
 using Supabase.Interfaces;
@@ -58,39 +55,9 @@ public static class ServicesDependency
 
     public static IServiceCollection AddDatabase(this IServiceCollection services, IConfiguration configuration)
     {
-        var endpoint = configuration["Redis:DatabaseCache"]!;
-
-        var redisConfig = new ConfigurationOptions()
-        {
-            EndPoints = { endpoint },
-            AllowAdmin = true,
-            ConnectTimeout = 10000,
-            AbortOnConnectFail = false,
-        };
-
-        var redisAvailable = false;
-        try
-        {
-            var muxer = ConnectionMultiplexer.Connect(redisConfig);
-            redisAvailable = muxer.IsConnected;
-            muxer.Dispose();
-        }
-        catch
-        {
-            redisAvailable = false;
-        }
-
         services.AddEFSecondLevelCache(options =>
         {
-            if (redisAvailable)
-            {
-                options.UseStackExchangeRedisCacheProvider(redisConfig, TimeSpan.FromMinutes(5));
-            }
-            else
-            {
-                options.UseMemoryCacheProvider();
-            }
-
+            options.UseMemoryCacheProvider();
             options.ConfigureLogging(true)
                 .CacheAllQueries(CacheExpirationMode.Absolute, TimeSpan.FromMinutes(30));
         });
@@ -142,7 +109,6 @@ public static class ServicesDependency
     public static void AddServices(this IServiceCollection services)
     {
         services.AddScoped(typeof(BaseService<>));
-        services.AddSingleton<IRedisService, RedisService>();
         services.AddScoped<IFirebaseAuthService, FirebaseAuthService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IStoreService, StoreService>();
@@ -167,8 +133,11 @@ public static class ServicesDependency
         services.AddScoped<IProductCategoryService, ProductCategoryService>();
         services.AddScoped<IIngredientTypeService, IngredientTypeService>();
         services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<IWorkflowExecutionService, WorkflowExecutionService>();
+        services.AddScoped<IWorkflowHttpClient, WorkflowHttpClient>();
         services.AddScoped<TabletSignalService>();
         services.AddScoped<WebAppSignalService>();
+        services.AddScoped<ILuaScriptService, LuaScriptService>();
     }
 
     #endregion
@@ -331,17 +300,6 @@ public static class ServicesDependency
     #endregion
 
 
-    #region AddRedis
-
-    public static IServiceCollection AddRedis(this IServiceCollection services, IConfiguration configuration)
-    {
-        string connectionString =
-            configuration.GetSection("Redis")["ConnectionString"]!;
-        services.AddSingleton<IConnectionMultiplexer>(ConnectionMultiplexer.Connect(connectionString));
-        return services;
-    }
-
-    #endregion
 
 
     #region AddVNPay
@@ -373,9 +331,10 @@ public static class ServicesDependency
     {
         var supabaseConfigure = configuration.GetSection("Supabase").Get<SupabaseConfigure>();
 
+        // Disable Realtime because we only use Supabase for Storage (file upload/download)
         var options = new SupabaseOptions
         {
-            AutoConnectRealtime = true,
+            AutoConnectRealtime = false, // Set to false to avoid websocket connection errors
         };
 
         if (supabaseConfigure is null)
@@ -517,15 +476,6 @@ public static class ServicesDependency
     #endregion
 
 
-    #region Azure IOT HUB
-
-    public static void AddAzureHub(this IServiceCollection services, IConfiguration configuration)
-    {
-        services.AddSingleton<DeviceManager>();
-        services.AddSingleton<HostSender>();
-    }
-
-    #endregion
 
 
     #region Email
@@ -560,34 +510,4 @@ public static class ServicesDependency
     #endregion
 
 
-    #region AddRabbitMQCap
-
-    public static IServiceCollection AddRabbitMQCap(this IServiceCollection services, IConfiguration configuration)
-    {
-        services.AddCap(c =>
-        {
-            c.UseEntityFramework<AutoBrewingBeContext>();
-
-            var rabbitSection = configuration.GetSection("RabbitMQ");
-            c.UseRabbitMQ(opt =>
-            {
-                opt.HostName = rabbitSection["HostName"]!;
-                opt.ExchangeName = rabbitSection["ExchangeName"]!;
-                opt.UserName = rabbitSection["UserName"]!;
-                opt.Password = rabbitSection["Password"]!;
-                opt.Port = int.TryParse(rabbitSection["Port"], out var port) ? port : 5672;
-                // Optional: opt.VirtualHost = rabbitSection["VirtualHost"];
-            });
-            // c.UseDashboard();
-        });
-
-        services.AddScoped<EmailCapSubscriber>();
-        services.AddScoped<NotificationCapSubscriber>();
-        services.AddScoped<PaymentCapSubscriber>();
-        services.AddScoped<OrderCapSubscriber>();
-
-        return services;
-    }
-
-    #endregion AddRabbitMQCap
 }

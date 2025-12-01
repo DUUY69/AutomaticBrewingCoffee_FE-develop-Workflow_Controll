@@ -285,21 +285,8 @@ public class KioskVersionService : BaseService<KioskVersionService>, IKioskVersi
             };
         }
 
-        var kiosk = await _unitOfWork.GetRepository<Kiosk>().SingleOrDefaultAsync(
-            predicate: x => x.KioskVersionId == kioskVersion.KioskVersionId
-        );
-
-        if (kiosk is not null)
-        {
-            return new BaseResult<AddKioskVersionDeviceModelDto, KioskVersionDeviceModelDto>()
-            {
-                IsSuccess = false,
-                Message = MessageUtil.AlreadyUsing<KioskVersion>(),
-                Response = null,
-                Request = addKioskVersionDeviceModelDto,
-                StatusCode = StatusCodes.Status400BadRequest
-            };
-        }
+        // Removed validation: Allow adding device models to kiosk version even if it's being used
+        // This allows flexibility to add new device models to active kiosk versions
 
         var deviceModel = await _unitOfWork.GetRepository<DeviceModel>().SingleOrDefaultAsync(
             predicate: x => x.DeviceModelId == addKioskVersionDeviceModelDto.DeviceModelId);

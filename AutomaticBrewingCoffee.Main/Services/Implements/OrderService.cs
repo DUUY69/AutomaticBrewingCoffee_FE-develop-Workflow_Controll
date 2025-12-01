@@ -1,5 +1,4 @@
-﻿using Services.Interfaces;
-using System.Linq.Expressions;
+﻿using System.Linq.Expressions;
 using System.Net;
 using AutoMapper;
 using AutomaticBrewingCoffee.Domain.Enums;
@@ -7,26 +6,23 @@ using AutomaticBrewingCoffee.Domain.Models;
 using AutomaticBrewingCoffee.Repository.Interfaces;
 using AutomaticBrewingCoffee.Repository.Pagination;
 using AutomaticBrewingCoffee.Services.Utils;
-using DotNetCore.CAP;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.IO;
 using Newtonsoft.Json;
 using Services.Base;
-using Services.CapRabbitMQ.Messages.Notification;
-using Services.CapRabbitMQ.Messages.Order;
-using Services.CapRabbitMQ.Messages.Payment;
-using Services.CapRabbitMQ.Topics;
 using Services.Dtos.Order;
 using Services.Dtos.OrderDetail;
 using Services.Dtos.Payment;
-using Services.VNPay;
+using Services.Dtos.WorkflowExecution;
+using Services.Interfaces;
 using Services.MPOS;
 using Services.MPOS.Base;
 using Services.MPOS.Data;
-using Services.Redis;
 using Services.Utils;
+using Services.VNPay;
 using Services.VNPay.Base;
 
 namespace Services.Implements
@@ -35,9 +31,9 @@ namespace Services.Implements
     {
         private readonly VNPayClient _vnPayClient;
         private readonly MPOSClient _mPosClient;
-        private readonly ICapPublisher _capPublisher;
-        private readonly IRedisService _redisService;
         private readonly RecyclableMemoryStreamManager _memoryStreamManager;
+        private readonly IWorkflowExecutionService _workflowExecutionService;
+        private readonly IConfiguration _configuration;
 
         public OrderService(
             IUnitOfWork unitOfWork,
@@ -46,8 +42,9 @@ namespace Services.Implements
             IHttpContextAccessor httpContextAccessor,
             VNPayClient vnPayClient,
             MPOSClient mPosClient,
-            ICapPublisher capPublisher,
-            IRedisService redisService, RecyclableMemoryStreamManager memoryStreamManager) : base(
+            RecyclableMemoryStreamManager memoryStreamManager,
+            IWorkflowExecutionService workflowExecutionService,
+            IConfiguration configuration) : base(
             unitOfWork,
             mapper,
             loggerFactory,
@@ -56,9 +53,9 @@ namespace Services.Implements
         {
             _vnPayClient = vnPayClient;
             _mPosClient = mPosClient;
-            _capPublisher = capPublisher;
-            _redisService = redisService;
             _memoryStreamManager = memoryStreamManager;
+            _workflowExecutionService = workflowExecutionService;
+            _configuration = configuration;
         }
 
         public async Task<BaseResult<CreateOrderDto, OrderDto>> CreateOrder(CreateOrderDto createOrderDto)
@@ -144,25 +141,16 @@ namespace Services.Implements
                         Message = MessageUtil.NoResponse<Kiosk>()
                     };
 
-                    var notificationKioskCapMessage = new NotificationKioskCapMessage()
-                    {
-                        KioskId = kiosk.KioskId,
-                        CreatedBy = "System",
-                        NotificationType = ENotificationType.KioskNotWorking
-                    };
-
+                    // TODO: Send notification directly via NotificationService or SignalR if needed
+                    // Removed CAP publisher - notification should be handled directly
                     switch (resultHealthCheck.StatusCode)
                     {
                         case HttpStatusCode.ServiceUnavailable:
                         {
                             response.Message = MessageUtil.Busy<Kiosk>();
-                            notificationKioskCapMessage.NotificationType = ENotificationType.KioskBusy;
                             break;
                         }
                     }
-
-                    await _capPublisher.PublishAsync(NotificationCapTopic.NotificationKiosk,
-                        notificationKioskCapMessage);
 
                     return response;
                 }
@@ -176,7 +164,7 @@ namespace Services.Implements
                 var organizationId = kiosk.Store.OrganizationId;
 
                 var orderCode = await OrderCodeHelper.GenerateOrderCodeAsync(
-                    _redisService,
+                    _unitOfWork,
                     orgCode,
                     storeId,
                     kioskId
@@ -206,16 +194,8 @@ namespace Services.Implements
 
                 if (!ingredientsAvailableResult.IsSuccess)
                 {
-                    var notificationKioskCapMessage = new NotificationKioskCapMessage()
-                    {
-                        KioskId = kiosk.KioskId,
-                        CreatedBy = "System",
-                        NotificationType = ENotificationType.KioskNotEnoughIngredient,
-                        Delivery = JsonConvert.SerializeObject(ingredientsAvailableResult.MissingIngredients),
-                    };
-
-                    await _capPublisher.PublishAsync(NotificationCapTopic.NotificationKiosk,
-                        notificationKioskCapMessage);
+                    // TODO: Send notification directly via NotificationService or SignalR if needed
+                    // Removed CAP publisher - notification should be handled directly
 
                     return new BaseResult<CreateOrderDto, OrderDto>()
                     {
@@ -259,26 +239,8 @@ namespace Services.Implements
                             await _unitOfWork.GetRepository<Payment>().InsertAsync(payment);
                             await _unitOfWork.CommitAsync();
 
-                            await _capPublisher.PublishDelayAsync(
-                                TimeSpan.FromSeconds(3),
-                                PaymentCapTopic.PaymentVNPAYCallback,
-                                new PaymentVNPAYCallbackMessage()
-                                {
-                                    TmnCode = "",
-                                    Amount = (long)newOrder.FinalAmount,
-                                    BankCode = "",
-                                    BankTranNo = "",
-                                    CardType = "",
-                                    PayDate = DateTime.UtcNow.ToString(),
-                                    PayDateParsed = DateTime.UtcNow,
-                                    OrderInfo = newOrder.OrderId,
-                                    TransactionNo = "",
-                                    ResponseCode = "",
-                                    TransactionStatus = "00",
-                                    TxnRef = "",
-                                    SecureHash = "",
-                                    TransactionStatusEnum = nameof(VNPayTransStatus.Success)
-                                });
+                            // Process payment directly (free order)
+                            await ProcessPaymentSuccessDirectly(newOrder.OrderId, payment.PaymentId, nameof(EPaymentGateway.VNPay));
                         }
                         else
                         {
@@ -313,22 +275,8 @@ namespace Services.Implements
                             await _unitOfWork.GetRepository<Payment>().InsertAsync(payment);
                             await _unitOfWork.CommitAsync();
 
-                            await _capPublisher.PublishDelayAsync(
-                                TimeSpan.FromSeconds(3),
-                                PaymentCapTopic.PaymentMPOSCallback,
-                                new PaymentMPOSCallbackMessage()
-                                {
-                                    TranStatusEnum = nameof(MPOSTransStatus.Approved),
-                                    TransStatus = (long)MPOSTransStatus.Approved,
-                                    OrderId = newOrder.OrderId,
-                                    PosId = "",
-                                    Muid = "",
-                                    IssuerCode = "",
-                                    ServiceName = "",
-                                    TransAmount = 0,
-                                    TransDate = new DateTimeOffset(DateTime.UtcNow).ToUnixTimeSeconds(),
-                                    TransCode = "",
-                                });
+                            // Process payment directly (free order)
+                            await ProcessPaymentSuccessDirectly(newOrder.OrderId, payment.PaymentId, nameof(EPaymentGateway.MPOS));
                         }
                         else
                         {
@@ -1049,19 +997,18 @@ namespace Services.Implements
         public async Task<MPOSCallbackResponse> HandleMPOSPaymentCallback(MPOSCallbackRequest request)
         {
             var transaction = _mPosClient.ParsePaymentCallbackRequest(request);
-            await _capPublisher.PublishAsync(PaymentCapTopic.PaymentMPOSCallback, new PaymentMPOSCallbackMessage()
+            
+            // Process payment directly instead of publishing via CAP
+            if (transaction.TranStatusEnum == MPOSTransStatus.Approved)
             {
-                TranStatusEnum = transaction.TranStatusEnum.ToString(),
-                TransStatus = transaction.TransStatus,
-                OrderId = transaction.OrderId,
-                PosId = transaction.PosId,
-                Muid = transaction.Muid,
-                IssuerCode = transaction.IssuerCode,
-                ServiceName = transaction.ServiceName,
-                TransAmount = transaction.TransAmount,
-                TransDate = transaction.TransDate,
-                TransCode = transaction.TransCode,
-            });
+                await ProcessPaymentSuccessDirectly(transaction.OrderId, null, nameof(EPaymentGateway.MPOS));
+            }
+            else
+            {
+                // Handle failed payment if needed
+                await ProcessPaymentFailedDirectly(transaction.OrderId);
+            }
+            
             return new MPOSCallbackResponse()
             {
                 Message = "Success",
@@ -1071,46 +1018,49 @@ namespace Services.Implements
 
         public async Task<VNPAYCallbackResponse> HandleVNPAYPaymentCallback(VNPAYCallbackRequest request)
         {
-            await _capPublisher.PublishAsync(PaymentCapTopic.PaymentVNPAYCallback, new PaymentVNPAYCallbackMessage()
+            // Process payment directly instead of publishing via CAP
+            if (request.TransactionStatusEnum == VNPayTransStatus.Success && request.ResponseCode == "00")
             {
-                TmnCode = request.TmnCode,
-                Amount = request.Amount,
-                BankCode = request.BankCode,
-                BankTranNo = request.BankTranNo,
-                CardType = request.CardType,
-                PayDate = request.PayDate,
-                PayDateParsed = request.PayDateParsed,
-                OrderInfo = request.OrderInfo,
-                TransactionNo = request.TransactionNo,
-                ResponseCode = request.ResponseCode,
-                TransactionStatus = request.TransactionStatus,
-                TxnRef = request.TxnRef,
-                SecureHash = request.SecureHash,
-                TransactionStatusEnum = request.TransactionStatusEnum.ToString()
-            });
+                await ProcessPaymentSuccessDirectly(request.OrderInfo, null, nameof(EPaymentGateway.VNPay));
+            }
+            else
+            {
+                // Handle failed payment if needed
+                await ProcessPaymentFailedDirectly(request.OrderInfo);
+            }
+            
             return VNPAYCallbackResponse.Success();
         }
 
         public async Task<BaseResult<object, object>> HandleOrderFailCallback(
             OrderKioskFailCallbackDto orderFailCallbackDto)
         {
-            await _capPublisher.PublishAsync(OrderCapTopic.OrderKioskFailCallback,
-                new OrderKioskFailCallbackCapMessage()
-                {
-                    OrderId = orderFailCallbackDto.OrderId,
-                    Status = orderFailCallbackDto.Status,
-                    Message = orderFailCallbackDto.Message,
-                    FinishedProductIds = orderFailCallbackDto.FinishedProductIds,
-                    FailedProductIds = orderFailCallbackDto.FailedProductIds,
-                    PreparingProductIds = orderFailCallbackDto.PreparingProductIds
-                });
+            // Process order fail directly instead of publishing via CAP
+            var order = await _unitOfWork.GetRepository<Order>()
+                .SingleOrDefaultAsync(predicate: x => x.OrderId == orderFailCallbackDto.OrderId);
 
-            await _capPublisher.PublishAsync(NotificationCapTopic.NotificationOrder, new NotificationOrderCapMessage()
+            if (order != null)
             {
-                OrderId = orderFailCallbackDto.OrderId,
-                CreatedBy = "System",
-                NotificationType = ENotificationType.OrderExecuteFailed
-            });
+                order.Failed();
+                order.FailedProductIds = string.Join(",", orderFailCallbackDto.FailedProductIds ?? new List<string>());
+                order.PreparingProductIds = string.Join(",", orderFailCallbackDto.PreparingProductIds ?? new List<string>());
+                order.CompletedProductIds = string.Join(",", orderFailCallbackDto.FinishedProductIds ?? new List<string>());
+                await _unitOfWork.CommitAsync();
+
+                // Update workflow execution if exists
+                if (!string.IsNullOrEmpty(order.WorkflowExecutionId))
+                {
+                    await _workflowExecutionService.UpdateExecutionStatusAsync(
+                        order.WorkflowExecutionId,
+                        "failed",
+                        null,
+                        orderFailCallbackDto.Message
+                    );
+                }
+            }
+
+            // TODO: Send notification directly via NotificationService or SignalR if needed
+            // Removed CAP publisher - notification should be handled directly
 
             return new BaseResult<object, object>()
             {
@@ -1215,13 +1165,29 @@ namespace Services.Implements
         public async Task<BaseResult<object, object>> HandleOrderCompleteCallback(
             OrderKioskCompleteCallbackDto orderCompleteCallbackDto)
         {
-            await _capPublisher.PublishAsync(OrderCapTopic.OrderKioskCompleteCallback,
-                new OrderKioskCompleteCallbackCapMessage()
+            // Process order complete directly instead of publishing via CAP
+            var order = await _unitOfWork.GetRepository<Order>()
+                .SingleOrDefaultAsync(predicate: x => x.OrderId == orderCompleteCallbackDto.OrderId);
+
+            if (order != null)
+            {
+                order.Completed();
+                order.CompletedProductIds = string.Join(",", orderCompleteCallbackDto.FinishedProductIdList ?? new List<string>());
+                await _unitOfWork.CommitAsync();
+
+                // Update workflow execution if exists
+                if (!string.IsNullOrEmpty(order.WorkflowExecutionId))
                 {
-                    OrderId = orderCompleteCallbackDto.OrderId,
-                    Status = orderCompleteCallbackDto.Status,
-                    FinishedProductIdList = orderCompleteCallbackDto.FinishedProductIdList
-                });
+                    await _workflowExecutionService.UpdateExecutionStatusAsync(
+                        order.WorkflowExecutionId,
+                        "completed",
+                        new { finishedProducts = orderCompleteCallbackDto.FinishedProductIdList }
+                    );
+                }
+            }
+
+            // TODO: Send notification directly via NotificationService or SignalR if needed
+            // Removed CAP publisher - notification should be handled directly
 
             return new BaseResult<object, object>()
             {
@@ -1231,6 +1197,123 @@ namespace Services.Implements
                 Response = null,
                 Request = null
             };
+        }
+
+        /// <summary>
+        /// Process payment success directly (without CAP)
+        /// - Update payment status
+        /// - Update order status
+        /// - Create and start workflow execution
+        /// </summary>
+        private async Task ProcessPaymentSuccessDirectly(string orderId, string? paymentId, string paymentGateway)
+        {
+            try
+            {
+                // Update payment status
+                if (!string.IsNullOrEmpty(paymentId))
+                {
+                    var payment = await _unitOfWork.GetRepository<Payment>()
+                        .SingleOrDefaultAsync(predicate: x => x.PaymentId == paymentId);
+                    if (payment != null)
+                    {
+                        payment.Success();
+                        await _unitOfWork.CommitAsync();
+                    }
+                }
+
+                // Update order status
+                var order = await _unitOfWork.GetRepository<Order>()
+                    .SingleOrDefaultAsync(
+                        predicate: x => x.OrderId == orderId,
+                        include: x => x.Include(o => o.OrderDetails)
+                            .ThenInclude(od => od.Product)
+                    );
+
+                if (order == null)
+                {
+                    _logger.LogWarning("Order not found for payment success: OrderId={OrderId}", orderId);
+                    return;
+                }
+
+                order.Preparing();
+                await _unitOfWork.CommitAsync();
+
+                // Get workflow from first product
+                var firstProduct = order.OrderDetails.FirstOrDefault()?.Product;
+                if (firstProduct == null || string.IsNullOrEmpty(firstProduct.ProductId))
+                {
+                    _logger.LogWarning("No product found in order: OrderId={OrderId}", orderId);
+                    return;
+                }
+
+                // Get workflow by ProductId
+                var workflow = await _unitOfWork.GetRepository<Workflow>()
+                    .SingleOrDefaultAsync(predicate: w => w.ProductId == firstProduct.ProductId && w.IsActive);
+
+                if (workflow == null)
+                {
+                    _logger.LogWarning("No active workflow found for product: ProductId={ProductId}", firstProduct.ProductId);
+                    return;
+                }
+                
+                // Create workflow execution
+                var createExecutionDto = new CreateWorkflowExecutionDto
+                {
+                    WorkflowId = workflow.WorkflowId,
+                    OrderId = orderId,
+                    KioskId = order.KioskId, // Pass KioskId để phân biệt kiosk
+                    ProductId = firstProduct.ProductId,
+                    WorkflowName = workflow.WorkflowName ?? workflow.Name ?? "default_workflow",
+                    CallbackUrl = $"{_configuration["BaseUrl"]}/api/v1/workflow-callback",
+                    Parameters = new Dictionary<string, object>
+                    {
+                        { "orderId", orderId },
+                        { "kioskId", order.KioskId }, // Cũng gửi trong Parameters cho Workflow_Controll
+                        { "productIds", order.OrderDetails.Select(od => od.ProductId).ToList() }
+                    }
+                };
+
+                var executionResult = await _workflowExecutionService.CreateExecutionAsync(createExecutionDto);
+                if (!executionResult.IsSuccess)
+                {
+                    _logger.LogError("Failed to create workflow execution: OrderId={OrderId}, Error={Error}",
+                        orderId, executionResult.Message);
+                }
+                else
+                {
+                    _logger.LogInformation("Workflow execution created and started: OrderId={OrderId}, RunId={RunId}",
+                        orderId, executionResult.Response?.RunId);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error processing payment success: OrderId={OrderId}", orderId);
+            }
+        }
+
+        /// <summary>
+        /// Process payment failed directly (without CAP)
+        /// - Update payment status
+        /// - Update order status if needed
+        /// </summary>
+        private async Task ProcessPaymentFailedDirectly(string orderId)
+        {
+            try
+            {
+                var order = await _unitOfWork.GetRepository<Order>()
+                    .SingleOrDefaultAsync(predicate: x => x.OrderId == orderId);
+
+                if (order != null)
+                {
+                    order.Failed();
+                    await _unitOfWork.CommitAsync();
+                    _logger.LogInformation("Order failed due to payment failure: OrderId={OrderId}", orderId);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error processing payment failed: OrderId={OrderId}", orderId);
+            }
         }
 
         private bool IsValidDiscountCode(string? input, out int discountPercent)

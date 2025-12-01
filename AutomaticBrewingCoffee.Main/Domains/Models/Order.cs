@@ -57,6 +57,12 @@ public class Order : BaseModel
 
     [StringLength(1000)] public string? FailedProductIds { get; set; }
 
+    [StringLength(50)] public string? WorkflowExecutionId { get; set; }
+
+    [StringLength(50)] public string? WorkflowRunId { get; set; }
+
+    [ForeignKey(nameof(WorkflowExecutionId))] public virtual WorkflowExecution? WorkflowExecution { get; set; }
+
     public void Calculate(decimal discountPercent = 0)
     {
         TotalAmount = OrderDetails.Sum(x => x.TotalAmount);

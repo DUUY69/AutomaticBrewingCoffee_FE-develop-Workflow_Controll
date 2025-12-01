@@ -20,5 +20,5 @@ public class FunctionParameterNestedDto
     [MatchEnum(typeof(EParameterType))]
     public string Type { get; set; } = null!;
 
-    [StringLength(10)] [Required] public string Default { get; set; } = null!;
+    [StringLength(450)] [Required] public string Default { get; set; } = null!;
 }

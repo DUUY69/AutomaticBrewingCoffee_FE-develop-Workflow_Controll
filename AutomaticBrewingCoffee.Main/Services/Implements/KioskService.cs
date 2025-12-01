@@ -12,11 +12,9 @@ using AutomaticBrewingCoffee.Repository.Pagination;
 using System.Linq.Expressions;
 using System.Net;
 using AutomaticBrewingCoffee.Services.Utils;
-using DotNetCore.CAP;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IO;
-using Services.AzureIotHub;
 using Services.Dtos.Kiosk;
 using Services.Dtos.KioskDevice;
 using Services.Utils;
@@ -29,7 +27,6 @@ namespace Services.Implements
     public class KioskService : BaseService<KioskService>, IKioskService
     {
         private readonly CloudflareApi _cloudflareApi;
-        private readonly DeviceManager _deviceManager;
         private readonly IConfiguration _configuration;
         private readonly RecyclableMemoryStreamManager _memoryStreamManager;
 
@@ -39,7 +36,7 @@ namespace Services.Implements
             ILoggerFactory loggerFactory,
             IHttpContextAccessor httpContextAccessor,
             CloudflareApi cloudflareApi,
-            DeviceManager deviceManager, IConfiguration configuration,
+            IConfiguration configuration,
             RecyclableMemoryStreamManager memoryStreamManager) : base(
             unitOfWork,
             mapper,
@@ -48,7 +45,6 @@ namespace Services.Implements
         )
         {
             _cloudflareApi = cloudflareApi;
-            _deviceManager = deviceManager;
             _configuration = configuration;
             _memoryStreamManager = memoryStreamManager;
         }
@@ -622,19 +618,22 @@ namespace Services.Implements
                     continue;
                 }
 
-                var deviceOnHub = await _deviceManager.AddHubDevice(device.DeviceId!);
-                device.OnHub();
-                if (deviceOnHub is null)
-                {
-                    return new BaseResult<CreateKioskDto, KioskDto>()
-                    {
-                        IsSuccess = false,
-                        Message = MessageUtil.CreateOnHubFailure<Device>(),
-                        Request = createKioskDto,
-                        Response = null,
-                        StatusCode = StatusCodes.Status503ServiceUnavailable
-                    };
-                }
+                // TODO: Add device to Azure IoT Hub if needed
+                // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+                var deviceOnHub = (object?)null; // Placeholder
+                // device.OnHub(); // Comment out - no Azure IoT Hub
+                // Allow device to be created without Azure IoT Hub validation for now
+                // if (deviceOnHub is null)
+                // {
+                //     return new BaseResult<CreateKioskDto, KioskDto>()
+                //     {
+                //         IsSuccess = false,
+                //         Message = MessageUtil.CreateOnHubFailure<Device>(),
+                //         Request = createKioskDto,
+                //         Response = null,
+                //         StatusCode = StatusCodes.Status503ServiceUnavailable
+                //     };
+                // }
             }
 
             await _unitOfWork.GetRepository<Kiosk>().InsertAsync(newKiosk);
@@ -867,6 +866,173 @@ namespace Services.Implements
             _unitOfWork.GetRepository<Kiosk>().Update(kiosk);
             await _unitOfWork.CommitAsync();
 
+            // Update KioskDeviceMappings
+            var existingKioskDevices = await _unitOfWork.GetRepository<KioskDeviceMapping>().GetListAsync(
+                predicate: x => x.KioskId == kioskId && x.IsDisposed == false
+            );
+
+            var existingDeviceIds = existingKioskDevices.Select(x => x.DeviceId).ToList();
+            var newDeviceIds = updateKioskDto.DeviceIds ?? new List<string>();
+
+            // Get devices to add and remove
+            var devicesToRemove = existingDeviceIds.Except(newDeviceIds).ToList();
+            var devicesToAdd = newDeviceIds.Except(existingDeviceIds).ToList();
+
+            // Remove devices that are no longer in the list
+            foreach (var deviceIdToRemove in devicesToRemove)
+            {
+                var kioskDeviceToRemove = existingKioskDevices.FirstOrDefault(x => x.DeviceId == deviceIdToRemove);
+                if (kioskDeviceToRemove != null)
+                {
+                    kioskDeviceToRemove.Dispose();
+                    _unitOfWork.GetRepository<KioskDeviceMapping>().Update(kioskDeviceToRemove);
+
+                    var device = await _unitOfWork.GetRepository<Device>().SingleOrDefaultAsync(
+                        predicate: x => x.DeviceId == deviceIdToRemove
+                    );
+
+                    if (device != null)
+                    {
+                        device.Stock();
+                        device.DownHub();
+                        _unitOfWork.GetRepository<Device>().Update(device);
+                    }
+                }
+            }
+
+            // Validate all devices (existing + new) against kiosk version
+            var allDeviceIds = newDeviceIds;
+            if (allDeviceIds.Count > 0)
+            {
+                var kioskVersion = await _unitOfWork.GetRepository<KioskVersion>().SingleOrDefaultAsync(
+                    predicate: x => x.KioskVersionId == kiosk.KioskVersionId,
+                    include: x => x.Include(x => x.KioskVersionDeviceModelMappings)
+                );
+
+                if (kioskVersion != null)
+                {
+                    var allDevices = await _unitOfWork.GetRepository<Device>()
+                        .GetListAsync(
+                            predicate: d => allDeviceIds.Contains(d.DeviceId),
+                            include: x => x.Include(x => x.DeviceModel)
+                                .ThenInclude(x => x.DeviceType)
+                        );
+
+                    if (allDevices.Count != allDeviceIds.Count)
+                    {
+                        var missing = allDeviceIds.Except(allDevices.Select(d => d.DeviceId)).ToList();
+                        return new BaseResult<UpdateKioskDto, KioskDto>()
+                        {
+                            IsSuccess = false,
+                            Message = $"Some devices not found: {string.Join(", ", missing)}",
+                            Request = updateKioskDto,
+                            Response = null,
+                            StatusCode = StatusCodes.Status404NotFound
+                        };
+                    }
+
+                    if (!ValidKioskDevices(kioskVersion.KioskVersionDeviceModelMappings.ToList(), allDevices.ToList()))
+                    {
+                        return new BaseResult<UpdateKioskDto, KioskDto>()
+                        {
+                            IsSuccess = false,
+                            Message = MessageUtil.Invalid<Device>(),
+                            Request = updateKioskDto,
+                            Response = null,
+                            StatusCode = StatusCodes.Status400BadRequest
+                        };
+                    }
+                }
+            }
+
+            // Add new devices
+            if (devicesToAdd.Count > 0)
+            {
+                var newDevices = await _unitOfWork.GetRepository<Device>()
+                    .GetListAsync(
+                        predicate: d => devicesToAdd.Contains(d.DeviceId),
+                        include: x => x.Include(x => x.DeviceModel)
+                            .ThenInclude(x => x.DeviceType)
+                    );
+
+                if (newDevices.Count != devicesToAdd.Count)
+                {
+                    var missing = devicesToAdd.Except(newDevices.Select(d => d.DeviceId)).ToList();
+                    return new BaseResult<UpdateKioskDto, KioskDto>()
+                    {
+                        IsSuccess = false,
+                        Message = $"Some devices not found: {string.Join(", ", missing)}",
+                        Request = updateKioskDto,
+                        Response = null,
+                        StatusCode = StatusCodes.Status404NotFound
+                    };
+                }
+
+                var mobileDevices = newDevices
+                    .Where(x => x.DeviceModel?.DeviceType?.IsMobileDevice == true)
+                    .ToList();
+
+                var newKioskDevices = new List<KioskDeviceMapping>();
+
+                for (int i = 0; i < devicesToAdd.Count; i++)
+                {
+                    var deviceId = devicesToAdd[i];
+                    var device = newDevices.FirstOrDefault(x => x.DeviceId == deviceId);
+
+                    if (device == null)
+                        continue;
+
+                    // Check if device is in Stock status
+                    if (device.Status != EDeviceStatus.Stock.ToString())
+                    {
+                        return new BaseResult<UpdateKioskDto, KioskDto>()
+                        {
+                            IsSuccess = false,
+                            Message = MessageUtil.DeviceStatusError(Enum.Parse<EDeviceStatus>(device.Status)),
+                            Request = updateKioskDto,
+                            Response = null,
+                            StatusCode = StatusCodes.Status400BadRequest
+                        };
+                    }
+
+                    // Mặc định không có side
+                    ESide? side = null;
+
+                    // Nếu có đúng 2 thiết bị mobile thì gán side theo thứ tự
+                    if (mobileDevices.Count == 2 && device.DeviceModel?.DeviceType?.IsMobileDevice == true)
+                    {
+                        var indexInMobile = mobileDevices.FindIndex(x => x.DeviceId == deviceId);
+                        if (indexInMobile == 0)
+                            side = ESide.Left;
+                        else if (indexInMobile == 1)
+                            side = ESide.Right;
+                    }
+
+                    var kioskDevice = new KioskDeviceMapping
+                    {
+                        KioskDeviceMappingId = Guid.NewGuid().ToString(),
+                        KioskId = kioskId,
+                        DeviceId = deviceId,
+                        Status = EKioskDeviceStatus.Online.ToString(),
+                        Side = side?.ToString(),
+                        CreatedDate = DateTime.UtcNow
+                    };
+
+                    newKioskDevices.Add(kioskDevice);
+
+                    // Update device status to Working
+                    device.Working();
+                    _unitOfWork.GetRepository<Device>().Update(device);
+                }
+
+                if (newKioskDevices.Count > 0)
+                {
+                    await _unitOfWork.GetRepository<KioskDeviceMapping>().InsertRangeAsync(newKioskDevices);
+                }
+            }
+
+            await _unitOfWork.CommitAsync();
+
             var kioskDto = _mapper.Map<KioskDto>(kiosk);
 
             return new BaseResult<UpdateKioskDto, KioskDto>()
@@ -924,7 +1090,8 @@ namespace Services.Implements
                 foreach (var kioskDevice in kioskDevices)
                 {
                     kioskDevice.Delete();
-                    await _deviceManager.RemoveHubDevice(kioskDevice.DeviceId!);
+                    // TODO: Remove device from Azure IoT Hub if needed
+                    // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
                     _unitOfWork.GetRepository<KioskDeviceMapping>().Update(kioskDevice);
 
                     var device = await _unitOfWork.GetRepository<Device>().SingleOrDefaultAsync(
@@ -1295,13 +1462,17 @@ namespace Services.Implements
             existDevice.Stock();
             existDevice.DownHub();
 
-            await _deviceManager.RemoveHubDevice(kioskDevice.DeviceId!);
+            // TODO: Remove device from Azure IoT Hub if needed
+            // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+            // await _deviceManager.RemoveHubDevice(kioskDevice.DeviceId!);
 
             deviceToReplace.Working();
 
             if (!deviceToReplace.IsOnHub)
             {
-                var deviceOnHub = await _deviceManager.AddHubDevice(deviceToReplace.DeviceId);
+                // TODO: Add device to Azure IoT Hub if needed
+                // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+                var deviceOnHub = (object?)null; // Placeholder
 
                 if (deviceOnHub is null)
                 {
@@ -1355,29 +1526,32 @@ namespace Services.Implements
 
             var deviceId = kioskDevice.DeviceId!;
 
-            var deviceOnHub = await _deviceManager.GetHubDevice(deviceId);
+            // TODO: Get device from Azure IoT Hub if needed
+            // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+            // var deviceOnHub = await _deviceManager.GetHubDevice(deviceId);
 
-            if (deviceOnHub is null)
-            {
-                return new BaseResult<string, KioskDeviceOnHubDto>()
-                {
-                    IsSuccess = false,
-                    Message = MessageUtil.GetOnHubFailure<Device>(),
-                    Request = deviceId,
-                    StatusCode = StatusCodes.Status503ServiceUnavailable,
-                    Response = null
-                };
-            }
+            // if (deviceOnHub is null)
+            // {
+            //     return new BaseResult<string, KioskDeviceOnHubDto>()
+            //     {
+            //         IsSuccess = false,
+            //         Message = MessageUtil.GetOnHubFailure<Device>(),
+            //         Request = deviceId,
+            //         StatusCode = StatusCodes.Status503ServiceUnavailable,
+            //         Response = null
+            //     };
+            // }
 
+            // Return placeholder data - device info now handled via Workflow_Controll
             var kioskDeviceOnHubDto = new KioskDeviceOnHubDto()
             {
-                Status = deviceOnHub.Status.ToString(),
-                StatusUpdatedTime = deviceOnHub.StatusUpdatedTime,
-                ConnectionState = deviceOnHub.ConnectionState.ToString(),
-                ConnectionStateUpdatedTime = deviceOnHub.ConnectionStateUpdatedTime,
-                LastActivityTime = deviceOnHub.LastActivityTime,
-                CloudToDeviceMessageCount = deviceOnHub.CloudToDeviceMessageCount,
-                ConnectionString = _deviceManager.BuildDevicePrimaryConnectionStr(deviceOnHub)
+                Status = "Unknown",
+                StatusUpdatedTime = DateTime.UtcNow,
+                ConnectionState = "Unknown",
+                ConnectionStateUpdatedTime = DateTime.UtcNow,
+                LastActivityTime = DateTime.UtcNow,
+                CloudToDeviceMessageCount = 0,
+                ConnectionString = "" // Device connection now handled via Workflow_Controll
             };
 
             return new BaseResult<string, KioskDeviceOnHubDto>()
@@ -1488,12 +1662,13 @@ namespace Services.Implements
                 return null;
             }
 
-            var azureServiceConn = _configuration["AzureIotHub:Service"];
+            // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+            // var azureServiceConn = _configuration["AzureIotHub:Service"];
 
-            if (azureServiceConn is null)
-            {
-                return null;
-            }
+            // if (azureServiceConn is null)
+            // {
+            //     return null;
+            // }
 
             var memoryStream = _memoryStreamManager.GetStream();
             using (var archive = new ZipArchive(memoryStream, ZipArchiveMode.Create, true))
@@ -1510,7 +1685,8 @@ namespace Services.Implements
                 {
                     await streamWriter.WriteLineAsync($"TUNNEL_TOKEN={tunnelToken}");
                     await streamWriter.WriteLineAsync($"ASPNETCORE_ENVIRONMENT=Production");
-                    await streamWriter.WriteLineAsync($"AzureServiceConn={azureServiceConn}");
+                    // Removed Azure IoT Hub connection string
+                    // await streamWriter.WriteLineAsync($"AzureServiceConn={azureServiceConn}");
                     await streamWriter.WriteLineAsync($"ApiKey={ApiKeyUtil.Decrypt(kiosk.ApiKey ?? "")}");
                 }
 
@@ -1543,14 +1719,17 @@ namespace Services.Implements
                         }
                         else
                         {
-                            var deviceOnHub = await _deviceManager.GetHubDevice(device.DeviceId);
+                            // TODO: Get device from Azure IoT Hub if needed
+                            // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+                            // var deviceOnHub = await _deviceManager.GetHubDevice(device.DeviceId);
 
-                            if (deviceOnHub is null)
-                            {
-                                continue;
-                            }
+                            // if (deviceOnHub is null)
+                            // {
+                            //     continue;
+                            // }
 
-                            var devicePrimaryConnStr = _deviceManager.BuildDevicePrimaryConnectionStr(deviceOnHub);
+                            // var devicePrimaryConnStr = _deviceManager.BuildDevicePrimaryConnectionStr(deviceOnHub);
+                            var devicePrimaryConnStr = ""; // Placeholder - device connection now handled via Workflow_Controll
 
                             if (model is not null)
                             {
@@ -1702,7 +1881,9 @@ namespace Services.Implements
             var devices = await _unitOfWork.GetRepository<Device>().GetListAsync();
             foreach (var device in devices)
             {
-                await _deviceManager.RemoveHubDevice(device.DeviceId!);
+                // TODO: Remove device from Azure IoT Hub if needed
+                // Removed Azure IoT Hub - device communication now handled via Workflow_Controll
+                // await _deviceManager.RemoveHubDevice(device.DeviceId!);
             }
         }
 

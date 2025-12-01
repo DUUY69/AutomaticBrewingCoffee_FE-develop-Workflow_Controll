@@ -84,6 +84,12 @@ public partial class AutoBrewingBeContext : DbContext
 
     public virtual DbSet<DeviceIngredientHistory> DeviceIngredientHistories { get; set; }
 
+    public virtual DbSet<WorkflowExecution> WorkflowExecutions { get; set; }
+
+    public virtual DbSet<WorkflowStepExecution> WorkflowStepExecutions { get; set; }
+
+    public virtual DbSet<LuaScript> LuaScripts { get; set; }
+
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -122,6 +128,9 @@ public partial class AutoBrewingBeContext : DbContext
         modelBuilder.Entity<Order>().HasQueryFilter(u => !u.IsDeleted);
         modelBuilder.Entity<OrderDetail>().HasQueryFilter(u => !u.IsDeleted);
         modelBuilder.Entity<DeviceIngredientHistory>().HasQueryFilter(u => !u.IsDeleted);
+        modelBuilder.Entity<WorkflowExecution>().HasQueryFilter(u => !u.IsDeleted);
+        modelBuilder.Entity<WorkflowStepExecution>().HasQueryFilter(u => !u.IsDeleted);
+        modelBuilder.Entity<LuaScript>().HasQueryFilter(u => !u.IsDeleted);
 
         SeedUser(modelBuilder);
         SeedSystemConfig(modelBuilder);

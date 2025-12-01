@@ -4,19 +4,15 @@ using AutomaticBrewingCoffee.Domain.Enums;
 using AutomaticBrewingCoffee.Domain.Models;
 using AutomaticBrewingCoffee.Repository.Interfaces;
 using AutomaticBrewingCoffee.Services.Utils;
-using DotNetCore.CAP;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Services.Base;
-using Services.CapRabbitMQ.Messages.Notification;
-using Services.CapRabbitMQ.Topics;
 using Services.Dtos.Account;
 using Services.Dtos.Auth;
 using Services.Dtos.Organization;
 using Services.Firebase;
 using Services.Interfaces;
-using Services.Redis;
 using Services.Utils;
 
 namespace Services.Implements;
@@ -24,9 +20,7 @@ namespace Services.Implements;
 public class AuthService : BaseService<AuthService>, IAuthService
 {
     private readonly IConfiguration _configuration;
-    private readonly IRedisService _redisService;
     private readonly IFirebaseAuthService _firebaseAuthService;
-    private readonly ICapPublisher _capPublisher;
 
     public AuthService(
         IUnitOfWork unitOfWork,
@@ -34,9 +28,7 @@ public class AuthService : BaseService<AuthService>, IAuthService
         ILoggerFactory loggerFactory,
         IHttpContextAccessor httpContextAccessor,
         IConfiguration configuration,
-        IRedisService redisService,
-        IFirebaseAuthService firebaseAuthService,
-        ICapPublisher capPublisher) : base(
+        IFirebaseAuthService firebaseAuthService) : base(
         unitOfWork,
         mapper,
         loggerFactory,
@@ -44,9 +36,7 @@ public class AuthService : BaseService<AuthService>, IAuthService
     )
     {
         _configuration = configuration;
-        _redisService = redisService;
         _firebaseAuthService = firebaseAuthService;
-        _capPublisher = capPublisher;
     }
 
     public async Task<BaseResult<LoginDto, JwtDto>> Login(LoginDto loginDto)
@@ -95,15 +85,10 @@ public class AuthService : BaseService<AuthService>, IAuthService
         var accessToken = JwtUtil.GenerateAccessToken(user, _configuration);
         var refreshToken = JwtUtil.GenerateRefreshToken(user, _configuration);
 
-        var result = await _redisService.SetDataAsync($"refresh:{user.AccountId}", refreshToken,
-            DateTimeOffset.UtcNow.AddDays(7));
-
-        if (!result)
-        {
-            user.RefreshToken = refreshToken;
-            _unitOfWork.GetRepository<Account>().Update(user);
-            await _unitOfWork.CommitAsync();
-        }
+        // Store refresh token directly in database (Account table)
+        user.RefreshToken = refreshToken;
+        _unitOfWork.GetRepository<Account>().Update(user);
+        await _unitOfWork.CommitAsync();
 
         return new BaseResult<LoginDto, JwtDto>()
         {
@@ -143,27 +128,23 @@ public class AuthService : BaseService<AuthService>, IAuthService
             FullName = claimPrincipal.FindFirst("fullname")?.Value!,
         };
 
-        var storeToken = await _redisService.GetDataAsync<string>($"refresh:{user.AccountId}");
+        // Get refresh token from database (Account table)
+        var account = await _unitOfWork.GetRepository<Account>().SingleOrDefaultAsync(
+            predicate: x => x.AccountId == user.AccountId);
 
-        if (storeToken is null)
+        if (account?.RefreshToken is null)
         {
-            var account = await _unitOfWork.GetRepository<Account>().SingleOrDefaultAsync(
-                predicate: x => x.AccountId == user.AccountId);
-
-            if (account?.RefreshToken is null)
+            return new BaseResult<RefreshDto, JwtDto>()
             {
-                return new BaseResult<RefreshDto, JwtDto>()
-                {
-                    Message = "Không thể xác thực mã làm mới",
-                    StatusCode = StatusCodes.Status401Unauthorized,
-                    IsSuccess = false,
-                    Response = null,
-                    Request = refreshDto
-                };
-            }
-
-            storeToken = account.RefreshToken;
+                Message = "Không thể xác thực mã làm mới",
+                StatusCode = StatusCodes.Status401Unauthorized,
+                IsSuccess = false,
+                Response = null,
+                Request = refreshDto
+            };
         }
+
+        var storeToken = account.RefreshToken;
 
         if (!storeToken.Equals(refreshDto.RefreshToken))
         {
@@ -180,15 +161,10 @@ public class AuthService : BaseService<AuthService>, IAuthService
         var accessToken = JwtUtil.GenerateAccessToken(user, _configuration);
         var refreshToken = JwtUtil.GenerateRefreshToken(user, _configuration);
 
-        var result = await _redisService.SetDataAsync($"refresh:{user.AccountId}", refreshToken,
-            DateTimeOffset.UtcNow.AddDays(7));
-
-        if (!result)
-        {
-            user.RefreshToken = refreshToken;
-            _unitOfWork.GetRepository<Account>().Update(user);
-            await _unitOfWork.CommitAsync();
-        }
+        // Store refresh token directly in database (Account table)
+        account.RefreshToken = refreshToken;
+        _unitOfWork.GetRepository<Account>().Update(account);
+        await _unitOfWork.CommitAsync();
 
         return new BaseResult<RefreshDto, JwtDto>()
         {
@@ -363,7 +339,7 @@ public class AuthService : BaseService<AuthService>, IAuthService
             };
         }
 
-        await _redisService.RemoveDataAsync($"refresh:{account.AccountId}");
+        // Ban account - RefreshToken will be cleared by Ban() method
         account.Ban(banAccountDto.BannedReason);
 
         _unitOfWork.GetRepository<Account>().Update(account);
@@ -371,12 +347,8 @@ public class AuthService : BaseService<AuthService>, IAuthService
 
         var accountDto = _mapper.Map<AccountDto>(account);
 
-        await _capPublisher.PublishAsync(
-            NotificationCapTopic.NotificationForceLogout,
-            new NotificationForceLogoutCapMessage()
-            {
-                AccountId = account.AccountId
-            });
+        // TODO: Send force logout notification directly via NotificationService or SignalR if needed
+        // Removed CAP publisher - notification should be handled directly
 
 
         return new BaseResult<BanAccountDto, AccountDto>()

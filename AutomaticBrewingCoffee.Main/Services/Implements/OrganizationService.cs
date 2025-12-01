@@ -10,11 +10,10 @@ using Services.Interfaces;
 using AutomaticBrewingCoffee.Services.Utils;
 using System.Linq.Expressions;
 using AutomaticBrewingCoffee.Domain.Enums;
-using DotNetCore.CAP;
 using Microsoft.EntityFrameworkCore;
-using Services.CapRabbitMQ.Messages.Email;
-using Services.CapRabbitMQ.Topics;
 using Services.Dtos.Store;
+using Services.Email;
+using Services.Email.Base;
 using Services.Supabase;
 using Services.Utils;
 
@@ -23,7 +22,8 @@ namespace Services.Implements;
 public class OrganizationService : BaseService<OrganizationService>, IOrganizationService
 {
     private readonly ISupabaseStorageService _supabaseStorageService;
-    private readonly ICapPublisher _capPublisher;
+    private readonly EmailSender _emailSender;
+    private readonly EmailTemplateHandler _emailTemplateHandler;
 
     public OrganizationService(
         IUnitOfWork unitOfWork,
@@ -31,7 +31,8 @@ public class OrganizationService : BaseService<OrganizationService>, IOrganizati
         ILoggerFactory loggerFactory,
         IHttpContextAccessor httpContextAccessor,
         ISupabaseStorageService supabaseStorageService,
-        ICapPublisher capPublisher
+        EmailSender emailSender,
+        EmailTemplateHandler emailTemplateHandler
     )
         : base(
             unitOfWork,
@@ -41,7 +42,8 @@ public class OrganizationService : BaseService<OrganizationService>, IOrganizati
         )
     {
         _supabaseStorageService = supabaseStorageService;
-        _capPublisher = capPublisher;
+        _emailSender = emailSender;
+        _emailTemplateHandler = emailTemplateHandler;
     }
 
     public async Task<BaseResult<OrganizationQueryDto, Paginate<OrganizationDto>>> GetOrganizations(
@@ -307,14 +309,28 @@ public class OrganizationService : BaseService<OrganizationService>, IOrganizati
         await _unitOfWork.GetRepository<Account>().InsertAsync(account);
         await _unitOfWork.CommitAsync();
 
-        await _capPublisher.PublishAsync(
-            EmailCapTopic.EmailInvitation,
-            new EmailInvitationCapMessage()
+        // Send invitation email directly instead of via CAP
+        try
+        {
+            var template = await _emailTemplateHandler.GetTemplateAsync("invitation_email.html");
+            var emailBody = _emailTemplateHandler.ReplaceInTemplate(template, new Dictionary<string, string>
             {
-                AccountEmail = account.Email,
-                AccountPassword = tempPassword,
-                OrganizationName = entity.Name
+                { "{OrganizationName}", entity.Name },
+                { "{Email}", account.Email },
+                { "{Password}", tempPassword }
             });
+
+            await _emailSender.SendEmailAsync(EmailMessage.Create(
+                toAddress: account.Email,
+                body: emailBody,
+                subject: $"Mời tham gia {entity.Name}"
+            ));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send invitation email to {Email}", account.Email);
+            // Continue even if email fails
+        }
 
         LogMessage(LogLevel.Information, "Insert Organization");
 

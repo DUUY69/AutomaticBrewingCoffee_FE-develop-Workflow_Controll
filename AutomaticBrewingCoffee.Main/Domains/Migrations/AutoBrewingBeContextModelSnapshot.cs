@@ -167,6 +167,10 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
 
+                    b.Property<string>("ComPort")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
                     b.Property<DateTime>("CreatedDate")
                         .HasColumnType("datetime2");
 
@@ -236,6 +240,10 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                     b.Property<string>("Label")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("LuaScriptFileName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -1030,6 +1038,53 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                     b.ToTable("LocationTypes");
                 });
 
+            modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.LuaScript", b =>
+                {
+                    b.Property<string>("ScriptId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("DeletedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("FileName")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("ParamsJson")
+                        .HasColumnType("NVARCHAR(MAX)");
+
+                    b.Property<string>("RelativePath")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime?>("UpdatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Version")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.HasKey("ScriptId");
+
+                    b.ToTable("LuaScripts");
+                });
+
             modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.Menu", b =>
                 {
                     b.Property<string>("MenuId")
@@ -1316,9 +1371,19 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                     b.Property<DateTime?>("UpdatedDate")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("WorkflowExecutionId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("WorkflowRunId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.HasKey("OrderId");
 
                     b.HasIndex("KioskId");
+
+                    b.HasIndex("WorkflowExecutionId");
 
                     b.ToTable("Orders");
                 });
@@ -1717,12 +1782,23 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<string>("RequestJson")
+                        .HasColumnType("NVARCHAR(MAX)");
+
                     b.Property<int>("Sequence")
                         .HasColumnType("int");
 
                     b.Property<string>("StepCode")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("System")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<int>("Timeout")
+                        .HasColumnType("int");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -1982,6 +2058,9 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("nvarchar(300)");
 
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("bit");
 
@@ -2005,11 +2084,194 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                     b.Property<DateTime?>("UpdatedDate")
                         .HasColumnType("datetime2");
 
+                    b.Property<string>("Version")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("WorkflowJson")
+                        .HasColumnType("NVARCHAR(MAX)");
+
+                    b.Property<string>("WorkflowName")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("WorkflowTemplatePath")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
                     b.HasKey("WorkflowId");
 
                     b.HasIndex("ProductId");
 
                     b.ToTable("Workflows");
+                });
+
+            modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.WorkflowExecution", b =>
+                {
+                    b.Property<string>("ExecutionId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<bool>("CallbackSent")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("CallbackSentDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CallbackUrl")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime?>("CompletedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("DeletedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("EstimatedTimeSeconds")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("FailedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("KioskId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("OrderId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("ProductId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("QueuedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ResultsJson")
+                        .HasColumnType("NVARCHAR(MAX)");
+
+                    b.Property<string>("RunId")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("StartedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTime?>("UpdatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("WorkflowId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("WorkflowName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.HasKey("ExecutionId");
+
+                    b.HasIndex("KioskId");
+
+                    b.HasIndex("OrderId");
+
+                    b.HasIndex("WorkflowId");
+
+                    b.ToTable("WorkflowExecutions");
+                });
+
+            modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.WorkflowStepExecution", b =>
+                {
+                    b.Property<string>("StepExecutionId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("CompletedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("CreatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("DeletedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("DurationMs")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ExecutionId")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("FailedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("RequestJson")
+                        .HasColumnType("NVARCHAR(MAX)");
+
+                    b.Property<string>("ResponseJson")
+                        .HasColumnType("NVARCHAR(MAX)");
+
+                    b.Property<int>("RetryCount")
+                        .HasColumnType("int");
+
+                    b.Property<int>("Sequence")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("StartedDate")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("StepId")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("StepName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("System")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("nvarchar(10)");
+
+                    b.Property<DateTime?>("UpdatedDate")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("StepExecutionId");
+
+                    b.HasIndex("ExecutionId");
+
+                    b.ToTable("WorkflowStepExecutions");
                 });
 
             modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.Account", b =>
@@ -2245,7 +2507,13 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("AutomaticBrewingCoffee.Domain.Models.WorkflowExecution", "WorkflowExecution")
+                        .WithMany()
+                        .HasForeignKey("WorkflowExecutionId");
+
                     b.Navigation("Kiosk");
+
+                    b.Navigation("WorkflowExecution");
                 });
 
             modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.OrderDetail", b =>
@@ -2367,6 +2635,38 @@ namespace AutomaticBrewingCoffee.Domain.Migrations
                         .HasForeignKey("ProductId");
 
                     b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.WorkflowExecution", b =>
+                {
+                    b.HasOne("AutomaticBrewingCoffee.Domain.Models.Kiosk", "Kiosk")
+                        .WithMany()
+                        .HasForeignKey("KioskId");
+
+                    b.HasOne("AutomaticBrewingCoffee.Domain.Models.Order", "Order")
+                        .WithMany()
+                        .HasForeignKey("OrderId");
+
+                    b.HasOne("AutomaticBrewingCoffee.Domain.Models.Workflow", "Workflow")
+                        .WithMany()
+                        .HasForeignKey("WorkflowId");
+
+                    b.Navigation("Kiosk");
+
+                    b.Navigation("Order");
+
+                    b.Navigation("Workflow");
+                });
+
+            modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.WorkflowStepExecution", b =>
+                {
+                    b.HasOne("AutomaticBrewingCoffee.Domain.Models.WorkflowExecution", "Execution")
+                        .WithMany()
+                        .HasForeignKey("ExecutionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Execution");
                 });
 
             modelBuilder.Entity("AutomaticBrewingCoffee.Domain.Models.Device", b =>

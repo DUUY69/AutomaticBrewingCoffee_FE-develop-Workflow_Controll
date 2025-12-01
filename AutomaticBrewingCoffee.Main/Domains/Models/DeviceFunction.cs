@@ -16,6 +16,8 @@ public class DeviceFunction : BaseModel
 
     [StringLength(100)] public string? Label { get; set; }
 
+    [StringLength(200)] public string? LuaScriptFileName { get; set; }
+
     public virtual IEnumerable<FunctionParameter>? FunctionParameters { get; set; }
 
     [StringLength(10)] [Required] public string Status { get; set; } = null!;

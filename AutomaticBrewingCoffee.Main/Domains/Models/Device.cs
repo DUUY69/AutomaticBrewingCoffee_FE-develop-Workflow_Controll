@@ -20,6 +20,8 @@ public class Device : BaseModel
 
     [StringLength(10)] [Required] public string Status { get; set; } = null!;
 
+    [StringLength(20)] public string? ComPort { get; set; }
+
     public bool IsOnHub { get; set; }
 
     public IEnumerable<DeviceIngredientHistory>? DeviceIngredientHistories { get; set; }

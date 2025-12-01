@@ -16,10 +16,7 @@ using Respawn;
 using Services.Firebase;
 using Services.Implements;
 using Services.Interfaces;
-using Services.Redis;
-using StackExchange.Redis;
 using Testcontainers.MsSql;
-using Testcontainers.Redis;
 
 namespace Services.Tests.TestBase;
 
@@ -30,18 +27,11 @@ public class StartUpTestBase : IAsyncLifetime
     public IServiceProvider ServiceProvider { get; private set; } = null!;
 
     private readonly MsSqlContainer _msSqlContainer;
-    private readonly RedisContainer _redisContainer;
     private DbConnection _dbConnection = null!;
     private Respawner _respawner = null!;
 
     public StartUpTestBase()
     {
-        _redisContainer = new RedisBuilder()
-            .WithImage("redis:7.0")
-            .WithPortBinding(6379, true)
-            .WithCleanUp(true) // Clear the container after test
-            .Build();
-
         _msSqlContainer = new MsSqlBuilder()
             .WithImage("mcr.microsoft.com/mssql/server:2019-latest")
             .WithPassword("yourStrong(!)Password")
@@ -56,8 +46,6 @@ public class StartUpTestBase : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        await _redisContainer.StartAsync();
-
         await _msSqlContainer.StartAsync();
 
         var options = new DbContextOptionsBuilder<AutoBrewingBeContext>()
@@ -110,15 +98,12 @@ public class StartUpTestBase : IAsyncLifetime
         services.AddSingleton(FirebaseAuth.DefaultInstance);
         services.AddSingleton(firebaseOptions);
         services.AddSingleton<IConfiguration>(configuration);
-        services.AddSingleton<IConnectionMultiplexer>(sp =>
-            ConnectionMultiplexer.Connect(_redisContainer.GetConnectionString()));
         services.AddAutoMapper(assemblies);
 
 
         services.AddScoped(typeof(BaseService<>));
         services.AddScoped<IUnitOfWork, UnitOfWork<AutoBrewingBeContext>>();
         services.AddScoped<IUnitOfWork<AutoBrewingBeContext>, UnitOfWork<AutoBrewingBeContext>>();
-        services.AddScoped<IRedisService, RedisService>();
         services.AddScoped<IFirebaseAuthService, FirebaseAuthService>();
         services.AddScoped<IAuthService, Implements.AuthService>();
         services.AddScoped<IDeviceService, Implements.DeviceService>();
@@ -155,7 +140,6 @@ public class StartUpTestBase : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        await _redisContainer.DisposeAsync();
         await _dbConnection.DisposeAsync();
         await DbContext.DisposeAsync();
         await _msSqlContainer.DisposeAsync();

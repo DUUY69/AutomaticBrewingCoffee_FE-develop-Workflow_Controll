@@ -72,5 +72,9 @@ namespace Services.Dtos.Order
         public string? PaymentQr { get; set; }
 
         public DateTime? ExpiredDate { get; set; }
+
+        public string? WorkflowExecutionId { get; set; }
+
+        public string? WorkflowRunId { get; set; }
     }
 }

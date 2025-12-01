@@ -1,6 +1,9 @@
 ﻿using System.Linq.Expressions;
+using System.Text.Json;
+using System.IO;
 using AutomaticBrewingCoffee.Repository.Interfaces;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Services.Interfaces;
 using Microsoft.Extensions.Logging;
 using Services.Base;
@@ -19,11 +22,14 @@ namespace Services.Implements
 {
     public class WorkflowService : BaseService<WorkflowService>, IWorkflowService
     {
+        private readonly IWorkflowHttpClient? _workflowHttpClient;
+
         public WorkflowService(
             IUnitOfWork unitOfWork,
             IMapper mapper,
             ILoggerFactory loggerFactory,
-            IHttpContextAccessor httpContextAccessor
+            IHttpContextAccessor httpContextAccessor,
+            IServiceProvider serviceProvider
         ) : base(
             unitOfWork,
             mapper,
@@ -31,6 +37,15 @@ namespace Services.Implements
             httpContextAccessor
         )
         {
+            // Lấy IWorkflowHttpClient từ service provider (optional)
+            try
+            {
+                _workflowHttpClient = serviceProvider.GetService<IWorkflowHttpClient>();
+            }
+            catch
+            {
+                _workflowHttpClient = null;
+            }
         }
 
 
@@ -184,12 +199,31 @@ namespace Services.Implements
 
             workflow = _mapper.Map(updateWorkflowDto, workflow);
 
-            // var steps = _mapper.Map<List<Step>>(updateWorkflowDto.Steps);
+            // Generate WorkflowName nếu chưa có
+            if (string.IsNullOrEmpty(workflow.WorkflowName))
+            {
+                workflow.WorkflowName = WorkflowConverter.GenerateWorkflowName(workflow);
+            }
 
             _unitOfWork.GetRepository<Workflow>().Update(workflow);
-            // _unitOfWork.GetRepository<Step>().UpdateRange(steps);
             await _unitOfWork.CommitAsync();
 
+            // Reload workflow với steps để regenerate WorkflowJson
+            workflow = await _unitOfWork.GetRepository<Workflow>()
+                .SingleOrDefaultAsync(
+                    predicate: w => w.WorkflowId == workflowId,
+                    include: x => x.Include(w => w.Steps)
+                );
+
+            if (workflow != null)
+            {
+                // Regenerate và lưu WorkflowJson
+                workflow.WorkflowJson = WorkflowConverter.SerializeWorkflow(workflow);
+                await _unitOfWork.CommitAsync();
+
+                // Đồng bộ đến Workflow_Controll
+                await SyncWorkflowToControllerAsync(workflow);
+            }
 
             var workflowDto = _mapper.Map<WorkflowDto>(workflow);
 
@@ -203,6 +237,208 @@ namespace Services.Implements
                 Response = workflowDto,
                 Request = workflowId
             };
+        }
+        
+        /// <summary>
+        /// Đồng bộ workflow đến Workflow_Controll
+        /// </summary>
+        private async Task SyncWorkflowToControllerAsync(Workflow workflow)
+        {
+            if (_workflowHttpClient == null)
+            {
+                LogMessage(LogLevel.Warning, "WorkflowHttpClient is not available, skipping sync");
+                return;
+            }
+
+            try
+            {
+                // Dùng ConvertToWorkflowJson trực tiếp thay vì deserialize từ WorkflowJson string
+                // để tránh JsonElement bị serialize thành {"ValueKind": ...}
+                var workflowJson = WorkflowConverter.ConvertToWorkflowJson(workflow);
+
+                if (workflowJson == null || workflowJson.Count == 0)
+                {
+                    LogMessage(LogLevel.Warning, "Failed to convert workflow to JSON format");
+                    return;
+                }
+
+                // Đồng bộ các Lua scripts được sử dụng trong workflow
+                await SyncLuaScriptsFromWorkflowAsync(workflow);
+
+                var workflowName = workflow.WorkflowName ?? WorkflowConverter.GenerateWorkflowName(workflow);
+                var response = await _workflowHttpClient.SyncWorkflowAsync(workflowName, workflowJson);
+
+                if (response.Ok)
+                {
+                    LogMessage(LogLevel.Information, 
+                        "Workflow {WorkflowId} synced successfully to Workflow_Controll as {WorkflowName}",
+                        workflow.WorkflowId, workflowName);
+                }
+                else
+                {
+                    LogMessage(LogLevel.Warning,
+                        "Failed to sync workflow {WorkflowId} to Workflow_Controll: {Message}",
+                        workflow.WorkflowId, response.Message);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "Error syncing workflow {WorkflowId} to Workflow_Controll",
+                    workflow.WorkflowId);
+            }
+        }
+
+        /// <summary>
+        /// Đồng bộ các Lua scripts được sử dụng trong workflow xuống thư mục lua_scripts
+        /// </summary>
+        private async Task SyncLuaScriptsFromWorkflowAsync(Workflow workflow)
+        {
+            try
+            {
+                if (workflow.Steps == null || workflow.Steps.Count == 0)
+                {
+                    return;
+                }
+
+                // Extract các lua file names từ workflow steps
+                var luaFileNames = new HashSet<string>();
+                foreach (var step in workflow.Steps)
+                {
+                    if (string.IsNullOrWhiteSpace(step.RequestJson))
+                        continue;
+
+                    try
+                    {
+                        var request = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(step.RequestJson);
+                        if (request != null && request.ContainsKey("type") && request["type"]?.ToString() == "run_lua")
+                        {
+                            if (request.ContainsKey("file") && request["file"] != null)
+                            {
+                                var fileName = request["file"].ToString();
+                                if (!string.IsNullOrWhiteSpace(fileName))
+                                {
+                                    // Đảm bảo có extension .lua
+                                    if (!fileName.EndsWith(".lua", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        fileName += ".lua";
+                                    }
+                                    luaFileNames.Add(fileName);
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Skip nếu không parse được
+                        continue;
+                    }
+                }
+
+                if (luaFileNames.Count == 0)
+                {
+                    return; // Không có lua scripts nào
+                }
+
+                // Tìm thư mục lua_scripts trên kiosk (Workflow_Controll)
+                var beCwd = Directory.GetCurrentDirectory();
+                var beRoot = Directory.GetParent(beCwd)?.FullName;
+                var repoRoot = Directory.GetParent(beRoot ?? beCwd)?.FullName;
+                var targetLuaDir = Path.Combine(repoRoot ?? beCwd, "Workflow_Controll", "New_code", "ArmController", "lua_scripts");
+
+                if (!Directory.Exists(targetLuaDir))
+                {
+                    Directory.CreateDirectory(targetLuaDir);
+                    LogMessage(LogLevel.Information, "Created lua_scripts directory: {Directory}", targetLuaDir);
+                }
+
+                // Tìm thư mục lua_scripts nguồn (có thể là cùng thư mục hoặc từ database)
+                var sourceLuaDir = targetLuaDir; // Mặc định dùng cùng thư mục
+
+                // Copy các lua files
+                int copied = 0;
+                foreach (var fileName in luaFileNames)
+                {
+                    try
+                    {
+                        var sourcePath = Path.Combine(sourceLuaDir, fileName);
+                        var targetPath = Path.Combine(targetLuaDir, fileName);
+
+                        // Nếu file đã tồn tại trong target, bỏ qua (hoặc có thể overwrite)
+                        if (System.IO.File.Exists(sourcePath))
+                        {
+                            if (!System.IO.File.Exists(targetPath) || 
+                                System.IO.File.GetLastWriteTime(sourcePath) > System.IO.File.GetLastWriteTime(targetPath))
+                            {
+                                System.IO.File.Copy(sourcePath, targetPath, overwrite: true);
+                                copied++;
+                                LogMessage(LogLevel.Information, "Copied Lua script: {FileName}", fileName);
+                            }
+                        }
+                        else
+                        {
+                            // Nếu không tìm thấy trong filesystem, thử lấy từ database
+                            var luaScript = await _unitOfWork.GetRepository<LuaScript>()
+                                .SingleOrDefaultAsync(predicate: x => x.FileName == fileName);
+
+                            if (luaScript != null)
+                            {
+                                // Ưu tiên lấy từ FileContent trong database
+                                if (!string.IsNullOrWhiteSpace(luaScript.FileContent))
+                                {
+                                    // Ghi file content từ database xuống filesystem
+                                    await System.IO.File.WriteAllTextAsync(targetPath, luaScript.FileContent);
+                                    copied++;
+                                    LogMessage(LogLevel.Information, "Restored Lua script from DB FileContent: {FileName}", fileName);
+                                }
+                                // Fallback: thử lấy từ RelativePath nếu có
+                                else if (!string.IsNullOrWhiteSpace(luaScript.RelativePath))
+                                {
+                                    var dbSourcePath = Path.IsPathRooted(luaScript.RelativePath) 
+                                        ? luaScript.RelativePath 
+                                        : Path.Combine(sourceLuaDir, luaScript.RelativePath);
+
+                                    if (System.IO.File.Exists(dbSourcePath))
+                                    {
+                                        System.IO.File.Copy(dbSourcePath, targetPath, overwrite: true);
+                                        copied++;
+                                        LogMessage(LogLevel.Information, "Copied Lua script from DB path: {FileName}", fileName);
+                                    }
+                                    else
+                                    {
+                                        LogMessage(LogLevel.Warning, "Lua script path not found: {FileName} at {Path}", fileName, dbSourcePath);
+                                    }
+                                }
+                                else
+                                {
+                                    LogMessage(LogLevel.Warning, "Lua script in DB but no FileContent or RelativePath: {FileName}", fileName);
+                                }
+                            }
+                            else
+                            {
+                                LogMessage(LogLevel.Warning, "Lua script not found in filesystem or database: {FileName}", fileName);
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogMessage(LogLevel.Warning, "Failed to copy Lua script {FileName}: {Error}", fileName, ex.Message);
+                    }
+                }
+
+                if (copied > 0)
+                {
+                    LogMessage(LogLevel.Information, 
+                        "Synced {Count} Lua scripts to {Directory} for workflow {WorkflowId}",
+                        copied, targetLuaDir, workflow.WorkflowId);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogMessage(LogLevel.Warning, 
+                    "Error syncing Lua scripts for workflow {WorkflowId}: {Error}",
+                    workflow.WorkflowId, ex.Message);
+            }
         }
 
         public async Task<BaseResult<string, WorkflowDto>> RemoveWorkflow(string workflowId)
@@ -473,13 +709,39 @@ namespace Services.Implements
             var steps = workflow.Steps;
             workflow.Steps = null;
 
+            // Generate WorkflowName nếu chưa có
+            workflow.WorkflowName = WorkflowConverter.GenerateWorkflowName(workflow);
+
             await _unitOfWork.GetRepository<Workflow>().InsertAsync(workflow);
             await _unitOfWork.CommitAsync();
 
             if (steps!.Count > 0)
             {
+                // Set WorkflowId cho các steps
+                foreach (var step in steps)
+                {
+                    step.WorkflowId = workflow.WorkflowId;
+                }
+                
                 await _unitOfWork.GetRepository<Step>().InsertRangeAsync(steps);
                 await _unitOfWork.CommitAsync();
+            }
+
+            // Reload workflow với steps để generate WorkflowJson
+            workflow = await _unitOfWork.GetRepository<Workflow>()
+                .SingleOrDefaultAsync(
+                    predicate: w => w.WorkflowId == workflow.WorkflowId,
+                    include: x => x.Include(w => w.Steps)
+                );
+
+            if (workflow != null)
+            {
+                // Generate và lưu WorkflowJson
+                workflow.WorkflowJson = WorkflowConverter.SerializeWorkflow(workflow);
+                await _unitOfWork.CommitAsync();
+
+                // Đồng bộ đến Workflow_Controll
+                await SyncWorkflowToControllerAsync(workflow);
             }
 
             var workflowDto = _mapper.Map<WorkflowDto>(workflow);

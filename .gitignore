@@ -272,4 +272,7 @@ __pycache__/
 # tools/
 
 # End of https://www.toptal.com/developers/gitignore/api/aspnetcore
-1
+
+# Firebase credentials
+*-firebase-adminsdk-*.json
+**/firebase-adminsdk-*.json

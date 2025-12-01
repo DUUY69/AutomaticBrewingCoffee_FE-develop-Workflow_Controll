@@ -17,4 +17,6 @@ public class UpdateDeviceDto
     [Required]
     [MatchEnum(typeof(EDeviceStatus))]
     public string Status { get; set; } = default!;
+
+    [StringLength(20)] public string? ComPort { get; set; }
 }

@@ -19,6 +19,8 @@ public class DeviceDto
 
     public string Status { get; set; } = default!;
 
+    public string? ComPort { get; set; }
+
     public DateTime CreatedDate { get; set; }
 
     public DateTime? UpdatedDate { get; set; }

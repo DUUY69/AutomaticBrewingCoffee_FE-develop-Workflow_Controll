@@ -27,11 +27,12 @@ services:
     ports:
       - "1433:1433"
 
-  redis:
-    image: redis
-    container_name: redis
-    ports:
-      - "6379:6379"
+  # Redis service removed - no longer needed
+  # redis:
+  #   image: redis
+  #   container_name: redis
+  #   ports:
+  #     - "6379:6379"
 
   api:
     build:
@@ -42,9 +43,7 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Development
       - ConnectionStrings__Db=Server=sqlserver;Database=AutoBrewing_BE;User Id=sa;Password=YourStrong!Pass123;TrustServerCertificate=True;MultipleActiveResultSets=True;
-      - Redis__ConnectionString=redis:6379,abortConnect=false
       - OpenTelemetry__OltpCollectorUrl=otel-collector:4317
       - OpenTelemetry__ServiceName=AutoBrew.Server.Apis
     depends_on:
       - sqlserver
-      - redis
